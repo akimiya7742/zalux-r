@@ -1603,6 +1603,47 @@ pub fn message_from_row(v: &Value) -> Message {
             _ => None,
         }
     };
+    // Thẻ OA/ZInstant chỉ chứa đoạn chữ thuần (không banner/logo/nút/thẻ con/link):
+    // hạ xuống tin chữ thường để hiện bong bóng chữ như Zalo Web/điện thoại (#166).
+    if let Some(r) = rich.as_ref() {
+        let text_only = r.title.trim().is_empty()
+            && r.subtitle.trim().is_empty()
+            && r.banner.is_empty()
+            && r.logo.is_empty()
+            && r.logo_dark.is_none()
+            && r.banner_dark.is_none()
+            && r.data_url.is_empty()
+            && r.links.is_empty()
+            && r.cards.is_empty()
+            && r.greeting.is_none()
+            && !r.blocks.is_empty()
+            && r.blocks.iter().all(|b| {
+                matches!(
+                    b,
+                    zalo_app::rich::RichBlock::Paragraph(_)
+                        | zalo_app::rich::RichBlock::Heading(_)
+                )
+            });
+        if text_only {
+            let flat = r
+                .blocks
+                .iter()
+                .filter_map(|b| match b {
+                    zalo_app::rich::RichBlock::Paragraph(i)
+                    | zalo_app::rich::RichBlock::Heading(i) => {
+                        let s = i.plain().to_string();
+                        (!s.trim().is_empty()).then_some(s)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n");
+            if !flat.trim().is_empty() {
+                text = flat;
+                rich = None;
+            }
+        }
+    }
     // Nếu thẻ OA/ZInstant chưa có tiêu đề (hoặc chỉ có nhãn giữ chỗ "Thẻ Zalo")
     // nhưng cột `text` đã có tiêu đề thật từ preview/sync → dùng ngay làm tiêu đề.
     if let Some(r) = rich.as_mut() {
@@ -8763,6 +8804,49 @@ pub fn reaction_emoji(code: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oa_maincontent_text_only_message_flattens_to_plain_text() {
+        // Payload ZInstant thật: customMsg chỉ có dòng fallback, chữ thật ở
+        // bundle_data.mainContent.description -> phải thành tin chữ thường (#166).
+        let bundle_data = json!({
+            "mainContent": {
+                "imgUrl": "",
+                "title": "",
+                "description": "Chào mừng Quý khách đã đến với kênh hỗ trợ.",
+                "buttons": []
+            },
+            "buttons": []
+        })
+        .to_string();
+        let item = json!({
+            "zinstantdata_id": "templateId=16471",
+            "data_type": 2,
+            "bundle_data": bundle_data,
+            "data_url": "https://zinst-stc.zadn.vn/static/x"
+        });
+        let custom = json!({
+            "msg": {"vi": "Bạn có một tin nhắn mới"},
+            "highLightsV2": []
+        });
+        let params = json!({ "item": item, "customMsg": custom }).to_string();
+        let content = json!({
+            "title": "", "description": "", "href": "", "thumb": "", "action": "",
+            "params": params
+        })
+        .to_string();
+        let m = message_from_row(&json!({
+            "msg_type": "chat.webcontent",
+            "content": content,
+            "text": "Bạn có một tin nhắn mới",
+            "from": "them",
+            "sender": "OA",
+            "ts": 1_i64,
+        }));
+        assert!(m.rich.is_none(), "thẻ chỉ-có-chữ phải hạ xuống tin thường: {:?}", m.rich);
+        assert!(m.text.contains("Chào mừng Quý khách"), "text phải là mô tả thật: {}", m.text);
+        assert!(!m.text.contains("Bạn có một tin nhắn mới"));
+    }
 
     #[test]
     fn sort_threads_giu_thu_tu_ghim_va_tin_moi_nhat() {

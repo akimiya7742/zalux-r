@@ -1148,6 +1148,14 @@ fn dispatch_chat(core: &AppCore, me_uid: &str, v: &Value) {
             };
             let to = s("idTo");
             let msg_type = s("msgType");
+            // DEBUG TẠM [oa-live]: bắt frame realtime của tin OA/webcontent (gỡ sau khi chốt).
+            if force_oa || msg_type.contains("webcontent") || msg_type.contains("oa") {
+                eprintln!(
+                    "[oa-live] force_oa={force_oa} from={from} to={to} msgKey={} msgType={msg_type} msg={}",
+                    s("msgKey"),
+                    m.to_string().chars().take(4000).collect::<String>()
+                );
+            }
             let mentions_val = crate::chat::extract_mentions_from_msg(m);
             let content_json = crate::chat::embed_oa_extras_in_content(
                 crate::chat::embed_meta_in_content(

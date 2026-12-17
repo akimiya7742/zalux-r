@@ -102,6 +102,8 @@ fn rich_maincontent_fallback_text_replaced_by_description() {
     );
     assert_eq!(rich.title, "Chăm sóc khách hàng");
     assert_eq!(rich.banner, "https://cdn.zadn.vn/banner.jpg");
+    // Đã có thân nội dung thật: không để HTML data_url ghi đè bằng vỏ template trống.
+    assert!(rich.data_url.is_empty(), "data_url phải được xoá: {}", rich.data_url);
 }
 
 #[test]

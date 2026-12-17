@@ -1194,6 +1194,9 @@ pub fn rich_from_content(msg_type: &str, content: &str) -> Option<RichMessage> {
                 );
                 if generic {
                     rich.blocks = vec![RichBlock::Paragraph(RichInline::from_text(desc))];
+                    // Đã có thân nội dung thật từ bundle: không để đường HTML data_url ghi đè
+                    // bằng bản hydrate (vỏ template trống + tiêu đề fallback) — như nhánh sections.
+                    rich.data_url.clear();
                 }
             }
             if let Some(btns) = mc.get("buttons").and_then(Value::as_array) {

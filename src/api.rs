@@ -1555,9 +1555,14 @@ pub fn message_from_row(v: &Value) -> Message {
     {
         let kl = kind.to_ascii_lowercase();
         let cl = content.to_ascii_lowercase();
-        if kl.starts_with("chat.oa") || kl.starts_with("oa.") || cl.contains("otp") {
+        let sender_dbg = str_of(v, "sender");
+        if kl.starts_with("chat.oa")
+            || kl.starts_with("oa.")
+            || cl.contains("otp")
+            || sender_dbg.contains("Tân Phát")
+        {
             eprintln!(
-                "[oa-raw] kind={kind} text={text:?} content={}",
+                "[oa-raw] kind={kind} sender={sender_dbg:?} text={text:?} content={}",
                 content.chars().take(6000).collect::<String>()
             );
         }
@@ -2787,6 +2792,15 @@ pub fn history_instant(tid: &str) -> Result<Vec<Message>, String> {
 /// Đọc lại SQLite cục bộ bỏ qua RAM cache (dùng sau khi có tin realtime/reaction/sync).
 pub fn history_local_fresh(tid: &str) -> Result<Vec<Message>, String> {
     let vals = core().history_local(tid, None, None, INITIAL_HISTORY_LIMIT)?;
+    // DEBUG TẠM [oa-raw]: in payload gốc mọi tin khi mở hội thoại OA (gỡ sau khi chốt).
+    if core().db.conversation_type(tid).as_deref() == Some("oa") {
+        for v in &vals {
+            eprintln!(
+                "[oa-raw] tid={tid} row={}",
+                v.to_string().chars().take(6000).collect::<String>()
+            );
+        }
+    }
     let mut out: Vec<Message> = vals.iter().map(message_from_row).collect();
     out.sort_by_key(|m| m.ts);
     update_thread_msg_cache(tid, &out);

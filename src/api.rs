@@ -1551,6 +1551,17 @@ pub fn message_from_row(v: &Value) -> Message {
     let content = str_of(v, "content");
     let c = parse_jsonish(&content);
     let mut text = str_of(v, "text");
+    // DEBUG TẠM [oa-raw]: bắt payload gốc của tin OA/OTP để chẩn đoán render trống (gỡ sau khi chốt).
+    {
+        let kl = kind.to_ascii_lowercase();
+        let cl = content.to_ascii_lowercase();
+        if kl.starts_with("chat.oa") || kl.starts_with("oa.") || cl.contains("otp") {
+            eprintln!(
+                "[oa-raw] kind={kind} text={text:?} content={}",
+                content.chars().take(6000).collect::<String>()
+            );
+        }
+    }
     let mut attachment: Option<Attachment> = None;
     let mut sticker: Option<(i64, i64)> = None;
 

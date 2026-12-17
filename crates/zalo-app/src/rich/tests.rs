@@ -52,6 +52,59 @@ fn rich_from_content_params_double_escaped() {
 }
 
 #[test]
+fn rich_maincontent_fallback_text_replaced_by_description() {
+    // Payload thật (ZInstant templateId=16471): customMsg.msg chỉ là dòng fallback
+    // "Bạn có một tin nhắn mới", nội dung thật nằm ở bundle_data.mainContent.description.
+    let bundle_data = json!({
+        "mainContent": {
+            "imgUrl": "https://cdn.zadn.vn/banner.jpg",
+            "title": "Chăm sóc khách hàng",
+            "description": "Chào mừng Quý khách đã đến với kênh hỗ trợ. Vui lòng để lại yêu cầu.",
+            "buttons": []
+        },
+        "buttons": []
+    })
+    .to_string();
+    let item = json!({
+        "zinstantdata_id": "templateId=16471",
+        "data_type": 2,
+        "bundle_data": bundle_data,
+        "data_url": "https://zinst-stc.zadn.vn/static/4e/16471/x/abc"
+    });
+    let custom = json!({
+        "msg": {"vi": "Bạn có một tin nhắn mới", "en": "You have a new message"},
+        "highLightsV2": []
+    });
+    let params = json!({ "item": item, "customMsg": custom }).to_string();
+    let content = json!({
+        "title": "", "description": "", "href": "", "thumb": "", "action": "",
+        "params": params
+    })
+    .to_string();
+
+    let rich = rich_from_content("chat.webcontent", &content).expect("decodable");
+    let plain: String = rich
+        .blocks
+        .iter()
+        .map(|b| match b {
+            RichBlock::Paragraph(i) | RichBlock::Heading(i) => i.plain().to_string(),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        plain.contains("Chào mừng Quý khách"),
+        "phải hiện mô tả thật, được: {plain}"
+    );
+    assert!(
+        !plain.contains("Bạn có một tin nhắn mới"),
+        "không lặp dòng fallback: {plain}"
+    );
+    assert_eq!(rich.title, "Chăm sóc khách hàng");
+    assert_eq!(rich.banner, "https://cdn.zadn.vn/banner.jpg");
+}
+
+#[test]
 fn rich_from_content_actionlist_highlights() {
     // Notice nhóm/webchat: msginfo.actionlist + highLightsV2.
     let content = json!({

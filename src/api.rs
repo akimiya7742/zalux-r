@@ -4996,7 +4996,14 @@ fn thread_from_value(v: &Value, pin_ids: &[String], mute_ids: &[String]) -> Thre
         last_ts: num_of(v, "lastTs"),
         unread: num_of(v, "unread"),
         pin_protected: false,
-        avatar: str_of(v, "avatar"),
+        avatar: {
+            let a = str_of(v, "avatar");
+            if a.is_empty() {
+                str_of(v, "avt")
+            } else {
+                a
+            }
+        },
         group,
         oa: bool_of(v, "oa"),
         member: num_of(v, "member"),

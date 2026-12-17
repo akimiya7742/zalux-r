@@ -9759,7 +9759,15 @@ pub(crate) async fn enrich_missing_user_names(core: &AppCore, out: &mut [Value])
             || name.starts_with("Người dùng ")
             || name.starts_with("Nhóm ")
             || looks_like_global_id(&id);
-        if !is_fallback {
+        // Thiếu avatar (vd. hội thoại OA preload không trả avatar) cũng cần nạp hồ sơ
+        // để lấy ảnh đại diện, dù tên đã đúng.
+        let avatar_empty = t
+            .get("avatar")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .is_empty();
+        if !is_fallback && !avatar_empty {
             continue;
         }
         if !need_uids.iter().any(|x| x == &id) {
@@ -9802,6 +9810,11 @@ pub(crate) async fn enrich_missing_user_names(core: &AppCore, out: &mut [Value])
                 .is_empty()
         {
             t["avatar"] = json!(avatar);
+            // Ghi bền avatar mới lấy được để lần mở sau (đường instant từ DB) cũng hiện ảnh.
+            let fid = t.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+            if !fid.is_empty() {
+                core.db.remember_conversation(&fid, "", avatar, "");
+            }
         }
         if p.get("oa").and_then(Value::as_bool).unwrap_or(false) {
             t["oa"] = json!(true);

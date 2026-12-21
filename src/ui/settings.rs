@@ -3956,48 +3956,70 @@ impl SettingsModalView {
                 .to_string();
                 div()
                     .w_full()
-                    .px(px(12.0))
-                    .py(px(7.5))
-                    .rounded(px(11.0))
-                    .bg(pal.surface2)
+                    .p(px(12.0))
+                    .rounded(px(12.0))
+                    .bg(pal.surface)
                     .border_1()
                     .border_color(pal.border)
                     .flex()
-                    .items_center()
+                    .flex_col()
                     .gap(px(10.0))
-                    .child(icon(IconKind::Folder, 16.0, pal.accent_fg))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w(px(0.0))
+                            .w_full()
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
+                            .items_center()
+                            .gap(px(10.0))
                             .child(
                                 div()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(pal.text)
-                                    .child(t(
-                                        lang,
-                                        "Thư mục tải xuống mặc định",
-                                        "Default download folder",
-                                    )),
+                                    .size(px(30.0))
+                                    .rounded(px(8.0))
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(icon(IconKind::Folder, 15.0, pal.accent_fg)),
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.0))
-                                    .text_color(pal.muted)
-                                    .truncate()
-                                    .child(eff_str),
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(pal.text)
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(t(
+                                                lang,
+                                                "Thư mục tải xuống mặc định",
+                                                "Default download folder",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(pal.muted)
+                                            .whitespace_nowrap()
+                                            .truncate()
+                                            .child(eff_str),
+                                    ),
                             ),
                     )
                     .child(
                         div()
+                            .w_full()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(6.0))
-                            .flex_shrink_0()
                             .child(
                                 div()
                                     .id("set-dl-pick")
@@ -4337,6 +4359,8 @@ impl SettingsModalView {
                 })
                 .text_size(px(10.0))
                 .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_nowrap()
+                .flex_shrink_0()
                 .text_color(if enabled { pal.green } else { pal.muted })
                 .child(if enabled {
                     t(lang, "Đang bật", "On")

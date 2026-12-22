@@ -300,6 +300,9 @@ pub struct AppStore {
     pub notifs_state_loaded: bool,
     /// Các `thread_id` đang có tin chưa đọc nhắc tên mình (`@Tên` hoặc `@All`).
     pub unread_mentions: HashSet<String>,
+    /// Thế hệ "đã đọc nhắc tên" theo `thread_id`, tăng mỗi lần xoá badge; kết quả khôi phục
+    /// chạy nền chụp giá trị này và bị loại nếu nó đổi (tránh gắn lại nhắc tên vừa đọc).
+    pub mention_read_gen: HashMap<String, u64>,
     pub saved_files: HashMap<String, String>,
     pub downloading_files: HashSet<String>,
     pub select_mode: bool,
@@ -581,6 +584,7 @@ impl AppStore {
             notifs_read_ids: HashSet::new(),
             notifs_state_loaded: false,
             unread_mentions: HashSet::new(),
+            mention_read_gen: HashMap::new(),
             saved_files: HashMap::new(),
             downloading_files: HashSet::new(),
             select_mode: false,
@@ -1470,7 +1474,7 @@ impl AppStore {
             }
             let ts = self.cleared_thread_ts.entry(tid.to_string()).or_default();
             *ts = (*ts).max(through_ts);
-            self.unread_mentions.remove(tid);
+            self.clear_unread_mention(tid);
             self.dismiss_peek_bubble(tid, false);
         }
         if self.active.as_deref() == Some(tid) {
@@ -1692,82 +1696,30 @@ impl AppStore {
         cx.emit(AppEvent::SyncActiveCallWindow(snap));
     }
 
+    /// Xoá badge nhắc tên của `tid` và tăng thế hệ đọc của nó (trả về `true` nếu badge đã tồn tại).
+    pub fn clear_unread_mention(&mut self, tid: &str) -> bool {
+        *self.mention_read_gen.entry(tid.to_string()).or_default() += 1;
+        self.unread_mentions.remove(tid)
+    }
+
     /// Kiểm tra hội thoại có tin chưa đọc đang nhắc tên mình (`@Tên` hoặc `@All`) hay không.
+    /// Chỉ dựa vào `unread_mentions` (xác định theo uid): preview text không phân biệt được người trùng tên.
     pub fn thread_has_unread_mention(&self, thread: &api::Thread) -> bool {
-        if thread.unread == 0 {
-            return false;
-        }
-        if self.unread_mentions.contains(&thread.id) {
-            return true;
-        }
-        let my_name = if !self.me.name.trim().is_empty() {
-            self.me.name.trim()
-        } else {
-            self.account.trim()
-        };
-        text_mentions_me(&thread.last, my_name, thread.group)
+        thread.unread > 0 && self.unread_mentions.contains(&thread.id)
     }
 }
 
-/// Kiểm tra chuỗi văn bản (hoặc preview tin cuối) có chứa `@<tên mình>` hay `@All` hay không.
-/// Yêu cầu trước ký tự `@` là đầu chuỗi hoặc không phải chữ/số để tránh nhận nhầm email (`a@b.com`).
-pub fn text_mentions_me(text: &str, my_name: &str, is_group: bool) -> bool {
-    if !text.contains('@') {
-        return false;
-    }
-    let text_lower = text.to_lowercase();
-    let name_lower = my_name.trim().to_lowercase();
-    let mut targets: Vec<&str> = Vec::with_capacity(3);
-    if !name_lower.is_empty() {
-        targets.push(name_lower.as_str());
-    }
-    if is_group {
-        targets.push("all");
-        targets.push("mọi người");
-    }
-    if targets.is_empty() {
-        return false;
-    }
-    for (at_idx, _) in text_lower.match_indices('@') {
-        let prev_ok = text_lower[..at_idx]
-            .chars()
-            .next_back()
-            .is_none_or(|c| !c.is_alphanumeric());
-        if !prev_ok {
-            continue;
-        }
-        let after = &text_lower[at_idx + 1..];
-        for target in &targets {
-            if let Some(rest) = after.strip_prefix(target) {
-                let next_ok = rest.chars().next().is_none_or(|c| !c.is_alphanumeric());
-                if next_ok {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
-
-/// Kiểm tra một tin nhắn đến có nhắc tên tài khoản hiện tại hay không
-/// (ưu tiên mảng `mentions` chuẩn Zalo theo `uid` / `"-1"` `@All`, fallback theo văn bản `@Tên`).
-pub fn message_mentions_me(
-    m: &api::Message,
-    my_uid: &str,
-    my_name: &str,
-    is_group: bool,
-) -> bool {
+/// Kiểm tra một tin nhắn đến có nhắc tài khoản hiện tại hay không, chỉ theo mảng `mentions`
+/// chuẩn Zalo (`uid` của mình hoặc `"-1"` = `@All`). Không so theo tên vì nhiều người có thể trùng tên.
+pub fn message_mentions_me(m: &api::Message, my_uid: &str, is_group: bool) -> bool {
     if m.mine || m.kind == "chat.undo" {
         return false;
     }
     let uid = my_uid.trim();
-    if m.mentions.iter().any(|sp| {
+    m.mentions.iter().any(|sp| {
         let su = sp.uid.trim();
         (!uid.is_empty() && su == uid) || (is_group && su == "-1")
-    }) {
-        return true;
-    }
-    text_mentions_me(&m.text, my_name, is_group)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2093,10 +2045,10 @@ mod draft_tests {
             }],
             ..Default::default()
         };
-        assert!(message_mentions_me(&msg_uid, "1001", "Nguyễn Quang Tâm", true));
-        assert!(!message_mentions_me(&msg_uid, "9999", "Nguyễn Quang Tâm", true));
+        assert!(message_mentions_me(&msg_uid, "1001", true));
+        assert!(!message_mentions_me(&msg_uid, "9999", true));
         msg_uid.mine = true;
-        assert!(!message_mentions_me(&msg_uid, "1001", "Nguyễn Quang Tâm", true));
+        assert!(!message_mentions_me(&msg_uid, "1001", true));
 
         let msg_all = api::Message {
             text: "@All họp lúc 9h".into(),
@@ -2107,12 +2059,26 @@ mod draft_tests {
             }],
             ..Default::default()
         };
-        assert!(message_mentions_me(&msg_all, "1001", "Tâm", true));
-        assert!(!message_mentions_me(&msg_all, "1001", "Tâm", false));
+        assert!(message_mentions_me(&msg_all, "1001", true));
+        assert!(!message_mentions_me(&msg_all, "1001", false));
 
-        assert!(text_mentions_me("@Nguyễn Quang Tâm trả lời nhé", "Nguyễn Quang Tâm", true));
-        assert!(!text_mentions_me("mail@all.com là email", "Tâm", true));
-        assert!(!text_mentions_me("test@nguyễn quang tâm", "Nguyễn Quang Tâm", true));
+        // Người khác trùng tên "Hoàng Tuấn" được tag (uid 2002) -> không phải nhắc mình (uid 1001).
+        let msg_same_name = api::Message {
+            text: "@Hoàng Tuấn xem nhé".into(),
+            mentions: vec![api::MentionSpan {
+                uid: "2002".into(),
+                pos: 0,
+                len: 11,
+            }],
+            ..Default::default()
+        };
+        assert!(!message_mentions_me(&msg_same_name, "1001", true));
+        // Gõ tay "@Tên" không kèm mentions -> không tính.
+        let msg_plain = api::Message {
+            text: "@Hoàng Tuấn xem nhé".into(),
+            ..Default::default()
+        };
+        assert!(!message_mentions_me(&msg_plain, "1001", true));
     }
 }
 

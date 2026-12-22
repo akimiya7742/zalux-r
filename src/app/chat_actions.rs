@@ -788,6 +788,8 @@ pub async fn hydrate_threads_local_instant_async(store: Entity<AppStore>, cx: &m
         api::prewarm_top_threads(prewarm_ids);
         first
     });
+    // Badge nhắc tên từ cache cục bộ hiện ngay, kể cả khi lần tải từ server sau đó thất bại.
+    restore_unread_mentions(store.clone(), sess_gen, cx);
     if let Some(fid) = first_id {
         cx.update(|cx| {
             let s = store.read(cx);
@@ -796,6 +798,73 @@ pub async fn hydrate_threads_local_instant_async(store: Entity<AppStore>, cx: &m
             }
         });
     }
+}
+
+/// Khôi phục `unread_mentions` (chỉ nằm trên RAM) từ `mentions[].uid` lưu trong SQLite cho các nhóm
+/// còn tin chưa đọc, để badge nhắc tên vẫn hiện sau khi khởi động lại.
+fn restore_unread_mentions(store: Entity<AppStore>, sess_gen: u64, cx: &mut AsyncApp) {
+    let (uid, targets, gens) = cx.update(|cx| {
+        let s = store.read(cx);
+        let uid = if !s.me.uid.is_empty() {
+            s.me.uid.clone()
+        } else {
+            s.my_uid.clone()
+        };
+        let targets: Vec<(String, i64, i64, i64)> = s
+            .threads
+            .iter()
+            .filter(|t| {
+                t.group
+                    && t.unread > 0
+                    && !s.unread_mentions.contains(&t.id)
+                    && s.active.as_deref() != Some(t.id.as_str())
+            })
+            .map(|t| (t.id.clone(), t.unread, t.read_ts, t.last_ts))
+            .collect();
+        // Chụp thế hệ đọc của từng hội thoại lúc bắt đầu khôi phục.
+        let gens: HashMap<String, u64> = targets
+            .iter()
+            .map(|(tid, ..)| (tid.clone(), s.mention_read_gen.get(tid).copied().unwrap_or(0)))
+            .collect();
+        (uid, targets, gens)
+    });
+    if targets.is_empty() {
+        return;
+    }
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let Ok(Ok(hits)) = spawn_bg(async move {
+            tokio::task::spawn_blocking(move || api::threads_with_unread_mention(&targets, &uid)).await
+        })
+        .await
+        else {
+            return;
+        };
+        if hits.is_empty() {
+            return;
+        }
+        store.update(cx, |s, cx| {
+            if !s.logged_in || s.session_gen != sess_gen {
+                return;
+            }
+            let mut changed = false;
+            for tid in hits {
+                // Hội thoại đã được đọc trong lúc truy vấn chạy nền (thế hệ đổi) thì bỏ kết quả,
+                // kể cả khi một tin thường mới đến làm `unread > 0` trở lại.
+                let gen_unchanged = s.mention_read_gen.get(&tid).copied().unwrap_or(0)
+                    == gens.get(&tid).copied().unwrap_or(0);
+                let still_unread = gen_unchanged
+                    && s.active.as_deref() != Some(tid.as_str())
+                    && s.threads.iter().any(|t| t.id == tid && t.unread > 0);
+                if still_unread && s.unread_mentions.insert(tid) {
+                    changed = true;
+                }
+            }
+            if changed {
+                cx.notify();
+            }
+        });
+    })
+    .detach();
 }
 
 /// Nạp danh sách hội thoại đầy đủ từ server + SQLite (bảo toàn `presence`, `last_reaction` và
@@ -1069,6 +1138,8 @@ pub async fn load_threads_async(store: Entity<AppStore>, cx: &mut AsyncApp) {
                 })
                 .detach();
             }
+
+            restore_unread_mentions(store.clone(), sess_gen, cx);
 
             if let Some(first_id) = first_to_open {
                 cx.update(|cx| {
@@ -2111,7 +2182,7 @@ pub(crate) fn clear_unread_in_store(store: &mut AppStore, tid: &str) -> bool {
             }
         }
     }
-    if store.unread_mentions.remove(tid) {
+    if store.clear_unread_mention(tid) {
         changed = true;
     }
     if store.mark_thread_notifs_read(tid) {

@@ -114,6 +114,8 @@ pub struct Thread {
     pub derived: bool,
     pub unread: i64,
     pub last_ts: i64,
+    /// Cached ts of the server read marker (`clearUnreads[].lastMsgId`); 0 = none.
+    pub read_ts: i64,
     pub presence: String,
     pub pinned: bool,
     /// Thứ tự ghim từ server (`pinconvers/list`), `None` khi chưa ghim hoặc chưa có thứ tự.
@@ -928,6 +930,7 @@ pub fn threads_local_instant() -> Vec<Thread> {
                 derived: false,
                 unread: r.unread.max(0),
                 last_ts,
+                read_ts: 0,
                 presence: String::new(),
                 pinned: r.pinned,
                 pin_order: None,
@@ -4635,6 +4638,12 @@ pub fn filter_messages_global(
         .collect()
 }
 
+/// Hội thoại có tin chưa đọc nhắc mình theo `mentions[].uid` lưu trong SQLite (blocking).
+/// `threads`: `(id, unread, read_ts, last_ts)`.
+pub fn threads_with_unread_mention(threads: &[(String, i64, i64, i64)], own_uid: &str) -> Vec<String> {
+    core().threads_with_unread_mention(threads, own_uid)
+}
+
 pub async fn set_alias(uid: &str, alias: &str) -> Result<(), String> {
     core().set_alias(uid, alias).await.map(|_| ())
 }
@@ -5091,6 +5100,7 @@ fn thread_from_value(v: &Value, pin_ids: &[String], mute_ids: &[String]) -> Thre
         last_sender: str_of(v, "lastSender"),
         label_ids: Vec::new(),
         last_ts: num_of(v, "lastTs"),
+        read_ts: num_of(v, "readTs"),
         unread: num_of(v, "unread"),
         pin_protected: false,
         avatar: {

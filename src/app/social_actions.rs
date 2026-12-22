@@ -108,7 +108,7 @@ pub fn mark_all_notifications_read_now(store: Entity<AppStore>, cx: &mut App) {
             }
         }
         for tid in &tids {
-            s.unread_mentions.remove(tid);
+            s.clear_unread_mention(tid);
         }
         s.sync_unread_badge();
         let lang = s.lang();

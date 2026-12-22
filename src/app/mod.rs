@@ -104,13 +104,65 @@ pub fn clear_all_app_caches() {
     trim_c_heap_throttled(1);
 }
 
+/// `true` khi phiên hiển thị là Wayland (cùng tiêu chí GPUI chọn backend Wayland).
+#[cfg(target_os = "linux")]
+pub fn wayland_session() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// Kênh đẩy chữ cần sao chép về main thread để ghi qua clipboard gốc của GPUI.
+#[cfg(target_os = "linux")]
+static NATIVE_CLIPBOARD_TX: OnceLock<tokio::sync::mpsc::UnboundedSender<String>> =
+    OnceLock::new();
+
+/// Nối cầu clipboard gốc của GPUI (Wayland `wl_data_device`) cho `copy_to_clipboard`.
+///
+/// Trên Wayland, `arboard` (không bật `wayland-data-control`) đi qua XWayland/X11 và
+/// hủy selection server ngay khi instance cuối bị drop; compositor không có clipboard
+/// manager (hoặc không đồng bộ selection X11 ↔ Wayland) sẽ làm mất nội dung vừa copy.
+/// GPUI tự sở hữu `wl_data_source` suốt vòng đời app nên dán được vào mọi ứng dụng
+/// Wayland mà không cần `wl-copy`. Gọi một lần lúc khởi động (main thread).
+pub fn install_native_clipboard_bridge(cx: &mut gpui::App) {
+    #[cfg(target_os = "linux")]
+    {
+        if !wayland_session() {
+            return;
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        if NATIVE_CLIPBOARD_TX.set(tx).is_err() {
+            return;
+        }
+        cx.spawn(async move |cx: &mut gpui::AsyncApp| {
+            while let Some(text) = rx.recv().await {
+                cx.update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)));
+            }
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
+}
+
+/// Ghi chữ qua clipboard gốc của GPUI (chỉ khi cầu đã được nối — phiên Wayland).
+#[cfg(target_os = "linux")]
+fn copy_text_via_native_clipboard(text: &str) -> bool {
+    NATIVE_CLIPBOARD_TX
+        .get()
+        .is_some_and(|tx| tx.send(text.to_string()).is_ok())
+}
+
 pub fn copy_to_clipboard(text: &str) -> bool {
-    // Linux: ưu tiên process độc lập (`wl-copy`/`xclip`/`xsel`) giữ ownership
+    // Linux Wayland: clipboard gốc của GPUI trước — đúng giao thức của compositor,
+    // không phụ thuộc `wl-copy` hay XWayland (xem `install_native_clipboard_bridge`).
+    // Linux X11: ưu tiên process độc lập (`xclip`/`xsel`/`wl-copy`) giữ ownership
     // clipboard vĩnh viễn — arboard drop instance cuối sẽ phá X11 selection server
     // và chỉ nhờ clipboard manager (GNOME mặc định không có) giữ nội dung, khiến
     // dán ra ngoài thất bại dù app còn sống. Pattern khớp `copy_image_to_clipboard`.
     #[cfg(target_os = "linux")]
     {
+        if copy_text_via_native_clipboard(text) {
+            return true;
+        }
         if copy_text_via_clip_tool(text) {
             return true;
         }
@@ -419,6 +471,20 @@ fn write_paste_file(png: &[u8]) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// Lưu ảnh clipboard do GPUI cung cấp thành tệp PNG dán tạm (luồng nền).
+/// PNG giữ nguyên bytes; định dạng khác được giải mã rồi mã hoá lại PNG.
+pub fn write_clipboard_image(image: &gpui::Image) -> Option<String> {
+    let png = if image.format == gpui::ImageFormat::Png {
+        std::borrow::Cow::Borrowed(image.bytes.as_slice())
+    } else {
+        let decoded = image::load_from_memory(&image.bytes).ok()?;
+        let mut out = std::io::Cursor::new(Vec::new());
+        decoded.write_to(&mut out, image::ImageFormat::Png).ok()?;
+        std::borrow::Cow::Owned(out.into_inner())
+    };
+    write_paste_file(&png).map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Đọc ảnh hoặc danh sách file từ clipboard (hỗ trợ Wayland `wl-paste` / `arboard`).

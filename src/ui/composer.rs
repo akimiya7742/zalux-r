@@ -3472,6 +3472,7 @@ impl Render for ComposerView {
             .on_paste(move |clipboard, window, cx| {
                 let mut ext_paths: Vec<String> = Vec::new();
                 let mut has_image = false;
+                let mut native_image: Option<gpui::Image> = None;
                 for entry in clipboard.entries() {
                     match entry {
                         ClipboardEntry::ExternalPaths(ep) => {
@@ -3482,14 +3483,23 @@ impl Render for ComposerView {
                                 }
                             }
                         }
-                        ClipboardEntry::Image(_) => {
+                        ClipboardEntry::Image(img) => {
                             has_image = true;
+                            if native_image.is_none() && !img.bytes.is_empty() {
+                                native_image = Some(img.clone());
+                            }
                         }
                         ClipboardEntry::String(_) => {}
                     }
                 }
                 if !ext_paths.is_empty() {
                     chat_actions::queue_pending_files(store_paste.clone(), ext_paths, cx);
+                    return true;
+                }
+                // Ảnh đã được GPUI đọc sẵn từ clipboard gốc (Wayland `wl_data_offer` /
+                // X11 selection): dùng thẳng bytes này, không cần `wl-paste`/XWayland.
+                if let Some(img) = native_image {
+                    chat_actions::paste_clipboard_image(store_paste.clone(), img, cx);
                     return true;
                 }
                 let plain_opt = clipboard.text().filter(|t| !t.is_empty());

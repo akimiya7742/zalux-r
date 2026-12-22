@@ -3928,6 +3928,45 @@ pub fn paste_clipboard_media(store: Entity<AppStore>, explicit: bool, cx: &mut A
     .detach();
 }
 
+/// Dán ảnh mà GPUI đã đọc sẵn từ clipboard hệ thống (`ClipboardEntry::Image`).
+///
+/// Trên Wayland đây là dữ liệu `image/*` lấy thẳng từ `wl_data_offer`, nên dán ảnh
+/// hoạt động cả khi máy không có `wl-paste` và compositor không đồng bộ clipboard sang
+/// XWayland (đường `arboard`). Ghi ra PNG tạm trên luồng nền rồi xếp vào hàng chờ gửi;
+/// ảnh không giải mã được thì rơi về `paste_clipboard_media`.
+pub fn paste_clipboard_image(store: Entity<AppStore>, image: gpui::Image, cx: &mut App) {
+    let target_tid = {
+        let s = store.read(cx);
+        if s.is_active_group_send_locked() {
+            return;
+        }
+        let Some(tid) = s.active.clone() else {
+            return;
+        };
+        tid
+    };
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let saved = spawn_bg(async move {
+            tokio::task::spawn_blocking(move || crate::app::write_clipboard_image(&image))
+                .await
+                .ok()
+                .flatten()
+        })
+        .await
+        .ok()
+        .flatten();
+        cx.update(|cx| match saved {
+            Some(path) => {
+                if store.read(cx).active.as_deref() == Some(target_tid.as_str()) {
+                    queue_pending_files(store, vec![path], cx);
+                }
+            }
+            None => paste_clipboard_media(store, false, cx),
+        });
+    })
+    .detach();
+}
+
 pub fn send_files_now(store: Entity<AppStore>, paths: Vec<String>, cx: &mut App) {
     let (sess_gen, tid_opt) = {
         let s = store.read(cx);

@@ -815,6 +815,7 @@ fn main() {
     }
     application.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        app::install_native_clipboard_bridge(cx);
 
         // Nạp sẵn bộ font OFL (Inter + Be Vietnam Pro) cho tuỳ chọn đổi font tức thì trong Cài đặt.
         if let Err(err) = cx.text_system().add_fonts(ui::theme::bundled_ui_fonts()) {

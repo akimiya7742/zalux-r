@@ -22,6 +22,9 @@ use serde_json::json;
 use super::window_state::{self, ShellSettings};
 use super::{EventTx, IncomingMessage};
 
+#[cfg(target_os = "linux")]
+mod fdo;
+
 /// Cửa sổ dedupe: trùng (thread, sender, body) trong khoảng này → bỏ.
 pub const DEDUPE_WINDOW_MS: i64 = 15_000;
 /// Cooldown mỗi thread giữa 2 notification liên tiếp.
@@ -408,37 +411,20 @@ pub fn notify_incoming(msg: IncomingMessage) {
 /// Linux dùng DBus (`zbus` thuần Rust); Windows/macOS dùng API native của `notify-rust`.
 #[cfg(target_os = "linux")]
 fn show(req: &NotificationRequest) {
-    use tracing::debug;
-    use notify_rust::{Hint, Notification};
-
     let open_lbl = crate::i18n::tr("Mở hội thoại", "Open chat");
-    let mut n = Notification::new();
-    n.appname("Zalux")
-        .summary(&req.title)
-        .body(&req.body)
-        .hint(Hint::Category("im.received".to_string()))
-        .hint(Hint::DesktopEntry("zalux-r".to_string()))
-        .id(req.dbus_id)
-        // Đăng ký cả "default" (click trực tiếp vào body notification) và "open-thread"
-        // (nút hành động) để bấm bất kỳ đâu cũng mở hội thoại và nổi Zalux lên trước.
-        .action("default", open_lbl)
-        .action("open-thread", open_lbl);
-
-    let thread_id = req.thread_id.clone();
-    match n.show() {
-        Ok(handle) => {
-            handle.wait_for_action(move |action: &str| {
-                // "default"/"open-thread" = người dùng click; "__closed" bỏ.
-                if action == "__closed" {
-                    return;
-                }
-                // Qua poller main thread: raise window trước rồi mới bật
-                // event (fallback emit thẳng khi shell không khả dụng).
-                super::tray::request_open_thread(thread_id);
-            });
-        }
-        Err(e) => debug!("[shell] notification DBus lỗi ({e:?}) — bỏ qua"),
-    }
+    // Đăng ký cả "default" (click trực tiếp vào body notification) và "open-thread"
+    // (nút hành động) để bấm bất kỳ đâu cũng mở hội thoại và nổi Zalux lên trước.
+    let notice = fdo::Notice {
+        replaces_id: req.dbus_id,
+        summary: &req.title,
+        body: &req.body,
+        actions: &[("default", open_lbl), ("open-thread", open_lbl)],
+        category: "im.received",
+        critical: false,
+        resident: false,
+        timeout_ms: -1,
+    };
+    let _ = fdo::show(&notice, fdo::Target::Thread(req.thread_id.clone()));
 }
 
 /// AppUserModelID cố định của Zalux trên Windows (dùng chung cho HKCU registry,
@@ -760,15 +746,16 @@ fn emit_system_event(payload: serde_json::Value) {
 /// ID cố định cho thông báo cuộc gọi đến (Urgency::Critical nổi trên mọi cửa sổ Wayland/X11).
 const INCOMING_CALL_NOTIF_ID: u32 = 0x5A4C_CA11;
 
+/// Id server thực cấp cho thông báo cuộc gọi đến gần nhất (Linux) để đóng đúng banner.
+#[cfg(target_os = "linux")]
+static LAST_LINUX_CALL_NOTIF_ID: Mutex<Option<u32>> = Mutex::new(None);
+
 /// Hiện thông báo cuộc gọi đến mức `Critical` có nút **Nghe máy** / **Từ chối** trực tiếp
 /// mà KHÔNG kéo cửa sổ chat chính lên trước.
 pub fn notify_incoming_call(call_id: String, caller: String, video: bool, is_group: bool) {
     #[cfg(target_os = "linux")]
     {
         std::thread::spawn(move || {
-            use tracing::debug;
-            use notify_rust::{Hint, Notification, Timeout, Urgency};
-
             let lang = crate::i18n::current();
             let prefix = if is_group {
                 if video {
@@ -789,34 +776,19 @@ pub fn notify_incoming_call(call_id: String, caller: String, video: bool, is_gro
             );
             let accept_lbl = crate::i18n::t(lang, "Nghe máy", "Answer");
             let decline_lbl = crate::i18n::t(lang, "Từ chối", "Decline");
-            let mut n = Notification::new();
-            n.appname("Zalux")
-                .summary(&title)
-                .body(body)
-                .id(INCOMING_CALL_NOTIF_ID)
-                .timeout(Timeout::Never)
-                .hint(Hint::Urgency(Urgency::Critical))
-                .hint(Hint::Category("call.incoming".to_string()))
-                .hint(Hint::DesktopEntry("zalux-r".to_string()))
-                .hint(Hint::Resident(true))
-                .action("accept", accept_lbl)
-                .action("decline", decline_lbl);
-
-            match n.show() {
-                Ok(handle) => {
-                    handle.wait_for_action(move |action: &str| match action {
-                        "accept" => emit_system_event(json!({
-                            "action": if is_group { "group-call-accept" } else { "call-accept" },
-                            "call_id": call_id,
-                        })),
-                        "decline" => emit_system_event(json!({
-                            "action": if is_group { "group-call-decline" } else { "call-decline" },
-                            "call_id": call_id,
-                        })),
-                        _ => {}
-                    });
-                }
-                Err(e) => debug!("[shell] incoming call notification DBus lỗi: {e:?}"),
+            let notice = fdo::Notice {
+                replaces_id: INCOMING_CALL_NOTIF_ID,
+                summary: &title,
+                body,
+                actions: &[("accept", accept_lbl), ("decline", decline_lbl)],
+                category: "call.incoming",
+                critical: true,
+                resident: true,
+                timeout_ms: 0,
+            };
+            let shown = fdo::show(&notice, fdo::Target::Call { call_id, is_group });
+            if let (Some(id), Ok(mut g)) = (shown, LAST_LINUX_CALL_NOTIF_ID.lock()) {
+                *g = Some(id);
             }
         });
     }
@@ -924,16 +896,13 @@ pub fn close_incoming_call_notification() {
     #[cfg(target_os = "linux")]
     {
         std::thread::spawn(|| {
-            use notify_rust::{Notification, Timeout};
-            // Gửi replace nhanh với timeout 1ms để đóng sạch banner Critical trên mọi DE.
-            let _ = Notification::new()
-                .appname("Zalux")
-                .id(INCOMING_CALL_NOTIF_ID)
-                .summary("")
-                .body("")
-                .timeout(Timeout::Milliseconds(1))
-                .show()
-                .map(|h| h.close());
+            // Đóng đúng id server đã cấp (server có thể không giữ `replaces_id` mình đề nghị).
+            let id = LAST_LINUX_CALL_NOTIF_ID
+                .lock()
+                .ok()
+                .and_then(|mut g| g.take())
+                .unwrap_or(INCOMING_CALL_NOTIF_ID);
+            fdo::close(id);
         });
     }
     #[cfg(target_os = "macos")]

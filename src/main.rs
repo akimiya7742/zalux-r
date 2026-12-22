@@ -161,6 +161,14 @@ fn open_main_window(
             *reopening_main.borrow_mut() = false;
             cx.update(|cx| {
                 cx.activate(true);
+                // Mở lại từ notification trên Wayland: dùng activation token của
+                // notification server để compositor cho cửa sổ mới nhận focus.
+                #[cfg(target_os = "linux")]
+                if let Some(token) = system::wayland_activation::take_pending_token() {
+                    let _ = handle.update(cx, |_, window, _| {
+                        system::wayland_activation::activate(window, &token)
+                    });
+                }
             });
         }
         Err(err) => {
@@ -1058,6 +1066,9 @@ fn main() {
                             .update(cx, |_, window, _| window.is_window_active())
                             .unwrap_or(false);
                         if is_active {
+                            // Đã ở trước: bỏ token notification (nếu có) để không dùng nhầm về sau.
+                            #[cfg(target_os = "linux")]
+                            let _ = system::wayland_activation::take_pending_token();
                             return;
                         }
                         // Trên Linux/Wayland, GPUI chưa hỗ trợ `window.activate_window()` nên cửa sổ
@@ -1065,6 +1076,20 @@ fn main() {
                         // tạo lại surface sạch (giữ nguyên toàn bộ `AppStore`) để Wayland map & focus.
                         #[cfg(target_os = "linux")]
                         {
+                            // Bấm notification: server cấp activation token (xdg-activation) →
+                            // compositor cho phép nâng thẳng cửa sổ hiện có, không cần tạo lại.
+                            if let Some(token) = system::wayland_activation::take_pending_token() {
+                                let raised = h
+                                    .update(cx, |_, window, _| {
+                                        system::wayland_activation::activate(window, &token)
+                                    })
+                                    .unwrap_or(false);
+                                if raised {
+                                    return;
+                                }
+                                // Không nâng được (X11 / thiếu protocol): giữ token cho cửa sổ mới.
+                                system::wayland_activation::set_pending_token(token);
+                            }
                             *reopening_sub.borrow_mut() = true;
                             let logged_in = store.read(cx).logged_in;
                             let _ = h.update(cx, |_, window, _| {

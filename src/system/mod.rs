@@ -12,6 +12,8 @@ pub mod single_instance;
 pub mod sound;
 pub mod voice;
 pub mod tray;
+#[cfg(target_os = "linux")]
+pub mod wayland_activation;
 pub mod updater;
 #[cfg(target_os = "windows")]
 pub(crate) mod window_caption;

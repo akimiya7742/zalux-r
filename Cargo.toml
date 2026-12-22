@@ -53,6 +53,12 @@ notify-rust = { version = "4.19.0", default-features = false, features = ["z"] }
 zbus = { version = "6", default-features = false, features = ["proxy", "default-rt"] }
 ksni = { version = "0.3", default-features = false, features = ["tokio"] }
 x11rb = "0.13"
+# Nâng cửa sổ bằng activation token của notification (`xdg_activation_v1`) trên chính
+# kết nối Wayland của GPUI — cùng phiên bản/feature GPUI đang dùng, không thêm crate mới.
+raw-window-handle = "0.6"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 tract-onnx = "0.23"

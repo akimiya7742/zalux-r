@@ -7643,6 +7643,7 @@ impl Render for SettingsModalView {
                 .into_any_element()
         };
 
+        let card_radius = px(16.0);
         let mut card = div()
             .id("settings-modal-card")
             .relative()
@@ -7650,7 +7651,7 @@ impl Render for SettingsModalView {
             .max_w_full()
             .h(px(modal_h))
             .max_h(px(780.0))
-            .rounded(px(16.0))
+            .rounded(card_radius)
             .bg(pal.glass)
             .border_1()
             .border_color(pal.border_strong)
@@ -7761,10 +7762,15 @@ impl Render for SettingsModalView {
                     .child(icon(IconKind::Settings, 15.0, pal.accent_fg))
                     .into_any_element()
             };
+            // GPUI's overflow mask is rectangular. Match the card's inner arc
+            // on the independently painted rail, inset by the card's 1 px border.
+            let rail_radius = card_radius - gpui::Pixels::from(1.0);
             let rail = div()
                 .w(px(rail_w))
                 .flex_shrink_0()
                 .h_full()
+                .rounded_tl(rail_radius)
+                .rounded_bl(rail_radius)
                 .bg(pal.bg2)
                 .border_r_1()
                 .border_color(pal.border)

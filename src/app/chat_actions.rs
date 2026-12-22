@@ -4776,11 +4776,8 @@ pub fn copy_selected_msgs(store: Entity<AppStore>, cx: &mut App) {
                 } else {
                     String::new()
                 };
-                if who.is_empty() {
-                    lines.push(body);
-                } else {
-                    lines.push(format!("{who}: {body}"));
-                }
+                let stamp = crate::ui::common::copy_stamp(m.ts);
+                lines.push(format_copied_msg_line(&stamp, &who, &body));
             }
         }
         if lines.is_empty() {
@@ -4790,6 +4787,23 @@ pub fn copy_selected_msgs(store: Entity<AppStore>, cx: &mut App) {
     };
     copy_text(store.clone(), joined, cx);
     exit_select_mode(store, cx);
+}
+
+/// Một dòng khi copy nhiều tin nhắn (giống Zalo): `[dd/mm/yyyy HH:MM] Người gửi: nội dung`.
+/// Thiếu thời gian hoặc người gửi thì bỏ phần tương ứng.
+pub(crate) fn format_copied_msg_line(stamp: &str, who: &str, body: &str) -> String {
+    let mut line = String::new();
+    if !stamp.is_empty() {
+        line.push('[');
+        line.push_str(stamp);
+        line.push_str("] ");
+    }
+    if !who.is_empty() {
+        line.push_str(who);
+        line.push_str(": ");
+    }
+    line.push_str(body);
+    line
 }
 
 pub fn forward_selected_msgs(store: Entity<AppStore>, cx: &mut App) {
@@ -9081,5 +9095,25 @@ mod search_index_tests {
         assert_eq!(next_search_index(0, 3, -1), Some(2));
         assert_eq!(next_search_index(0, 1, 1), Some(0));
         assert_eq!(next_search_index(1, 4, -1), Some(0));
+    }
+}
+
+#[cfg(test)]
+mod copy_selected_tests {
+    use super::format_copied_msg_line;
+
+    #[test]
+    fn line_has_bracketed_stamp_then_sender_then_body() {
+        assert_eq!(
+            format_copied_msg_line("21/12/2026 14:05", "Nguyễn A", "Chào bạn"),
+            "[21/12/2026 14:05] Nguyễn A: Chào bạn"
+        );
+    }
+
+    #[test]
+    fn missing_stamp_or_sender_drops_only_that_part() {
+        assert_eq!(format_copied_msg_line("", "Bạn", "OK"), "Bạn: OK");
+        assert_eq!(format_copied_msg_line("21/12/2026 14:05", "", "OK"), "[21/12/2026 14:05] OK");
+        assert_eq!(format_copied_msg_line("", "", "OK"), "OK");
     }
 }

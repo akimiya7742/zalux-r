@@ -118,6 +118,25 @@ pub fn fmt_time(ts_ms: i64) -> String {
     at(ts_ms).and_then(|d| d.format(HM).ok()).unwrap_or_default()
 }
 
+/// Dấu thời gian `dd/mm/yyyy HH:MM` (giờ cục bộ) cho nội dung copy nhiều tin nhắn.
+pub fn copy_stamp(ts_ms: i64) -> String {
+    if ts_ms <= 0 {
+        return String::new();
+    }
+    at(ts_ms)
+        .map(|d| {
+            format!(
+                "{:02}/{:02}/{:04} {:02}:{:02}",
+                d.day(),
+                u8::from(d.month()),
+                d.year(),
+                d.hour(),
+                d.minute()
+            )
+        })
+        .unwrap_or_default()
+}
+
 /// Ngày giờ đầy đủ `HH:MM:SS · dd/mm/yyyy` cho modal Thông tin tin nhắn.
 pub fn full_datetime(ts_ms: i64) -> String {
     if ts_ms <= 0 {
@@ -2100,6 +2119,25 @@ pub fn clamp_popover_pos(x: f64, y: f64, pop_w: f64, pop_h: f64, vp: (f64, f64))
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_stamp_is_day_month_year_hour_minute() {
+        assert_eq!(copy_stamp(0), "");
+        let stamp = copy_stamp(1_766_300_700_000);
+        let d = at(1_766_300_700_000).expect("ts hợp lệ");
+        assert_eq!(
+            stamp,
+            format!(
+                "{:02}/{:02}/{:04} {:02}:{:02}",
+                d.day(),
+                u8::from(d.month()),
+                d.year(),
+                d.hour(),
+                d.minute()
+            )
+        );
+        assert_eq!(stamp.len(), "dd/mm/yyyy HH:MM".len());
+    }
 
     #[test]
     fn initials_vietnamese_and_fallback() {

@@ -2307,7 +2307,7 @@ impl AppCore {
                     "ttl": 0,
                     "visibility": 0,
                     "msgType": 6,
-                    "msgInfo": msg_info,
+                    "msgInfo": msg_info.to_string(),
                 }),
             )
         } else {
@@ -2319,7 +2319,7 @@ impl AppCore {
                     "clientId": client_id,
                     "ttl": 0,
                     "msgType": 6,
-                    "msgInfo": msg_info,
+                    "msgInfo": msg_info.to_string(),
                 }),
             )
         };
@@ -2340,7 +2340,7 @@ impl AppCore {
     /// Chuyển tiếp tin nhắn & Lưu vào Cloud của tôi:
     /// - Text / Sticker / Link đa đích: `POST /api/message/mforward` (12440) / `/api/group/mforward` (12442)
     /// - Ảnh / Video / Tệp / GIF / Voice (hoặc chuyển tiếp đơn): `POST /api/message/forward` (11199) /
-    ///   `/api/group/forward` (11818) với `MSGTYPE_FORWARD_*` đúng chuẩn (`1=FILE, 2=PHOTO, 3=VOICE, 4=GIF, 5=VIDEO, 8=TEXT, 9=STICKER, 10=LINK`).
+    ///   `/api/group/forward` (11818) với `MSGTYPE_FORWARD_*` đúng chuẩn (`1=FILE, 2=PHOTO, 3=VOICE, 4=GIF, 5=VIDEO, 6=CARD, 8=TEXT, 9=STICKER, 10=LINK`).
     /// Luôn kiểm tra `error_code != 0` thay vì trả thành công giả!
     pub async fn forward_message(
         &self,
@@ -2384,7 +2384,7 @@ impl AppCore {
             }
         }
 
-        let use_single_forward = matches!(single_type, 1 | 2 | 3 | 4 | 5);
+        let use_single_forward = matches!(single_type, 1 | 2 | 3 | 4 | 5 | 6);
         let mut last_resp = json!({"ok": true});
 
         if use_single_forward {
@@ -8384,14 +8384,14 @@ fn sanitize_contact_card_phone(raw: &str) -> Option<String> {
 }
 
 /// Dựng chuỗi JSON `msgInfo` gửi danh thiếp (`msgType = 6`), tuỳ chọn đính kèm `phone`.
-fn build_contact_card_msg_info(contact_uid: &str, qr_url: &str, phone: Option<&str>) -> String {
+fn build_contact_card_msg_info(contact_uid: &str, qr_url: &str, phone: Option<&str>) -> Value {
     let mut obj = serde_json::Map::new();
     obj.insert("contactUid".into(), json!(contact_uid));
     obj.insert("qrCodeUrl".into(), json!(qr_url));
     if let Some(p) = phone.and_then(sanitize_contact_card_phone) {
         obj.insert("phone".into(), json!(p));
     }
-    Value::Object(obj).to_string()
+    Value::Object(obj)
 }
 
 /// Kiểm tra `error_code` từ phản hồi API (khác 0 → trả lỗi rõ ràng kèm thông điệp).
@@ -8486,6 +8486,29 @@ fn build_forward_payload(msg_type: &str, message: &Value) -> (&'static str, i64,
             .trim()
             .to_string()
     };
+    let action = sfield(&["action"]).to_ascii_lowercase();
+    if matches!(action.as_str(), "recommened.user" | "recommend.user")
+        || matches!(kind.as_str(), "chat.contact" | "chat.vcard")
+    {
+        let desc: Value = serde_json::from_str(&sfield(&["description"])).unwrap_or(Value::Null);
+        let dstr = |k: &str| desc.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let pick = |a: String, b: String| if a.is_empty() || a == "0" { b } else { a };
+        let qr = pick(dstr("qrCodeUrl"), pstr("qrCodeUrl"));
+        let raw_uid = match message.get("params") {
+            Some(Value::String(s)) if !looks_like_raw_json(s) => s.trim().to_string(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => String::new(),
+        };
+        let uid = [dstr("uid"), dstr("gUid"), pstr("uid"), pstr("gUid")]
+            .into_iter()
+            .fold(raw_uid, pick);
+        if !uid.is_empty() && uid != "0" && !qr.is_empty() {
+            let phone = pick(dstr("phone"), pstr("phone"));
+            let phone = (!phone.is_empty()).then_some(phone.as_str());
+            return ("1", 6, build_contact_card_msg_info(&uid, &qr, phone));
+        }
+    }
+
 
     match kind.as_str() {
         "chat.photo" | "chat.doodle" | "2" => {
@@ -13265,7 +13288,7 @@ mod live_debug_tests {
 
 #[cfg(test)]
 mod send_card_tests {
-    use super::{build_contact_card_msg_info, extract_card_qr_url};
+    use super::{build_contact_card_msg_info, build_forward_payload, extract_card_qr_url};
     use serde_json::{Value, json};
 
     #[test]
@@ -13291,41 +13314,55 @@ mod send_card_tests {
 
     #[test]
     fn builds_contact_card_msg_info_with_optional_phone() {
-        let no_phone: Value =
-            serde_json::from_str(&build_contact_card_msg_info("u1", "https://qr", None)).unwrap();
+        let no_phone = build_contact_card_msg_info("u1", "https://qr", None);
         assert_eq!(no_phone["contactUid"], "u1");
         assert_eq!(no_phone["qrCodeUrl"], "https://qr");
         assert!(no_phone.get("phone").is_none());
 
-        let blank_phone: Value =
-            serde_json::from_str(&build_contact_card_msg_info("u1", "https://qr", Some("   ")))
-                .unwrap();
+        let blank_phone = build_contact_card_msg_info("u1", "https://qr", Some("   "));
         assert!(blank_phone.get("phone").is_none());
 
-        let with_phone: Value = serde_json::from_str(&build_contact_card_msg_info(
-            "u1",
-            "https://qr",
-            Some(" +84368983631 "),
-        ))
-        .unwrap();
+        let with_phone = build_contact_card_msg_info("u1", "https://qr", Some(" +84368983631 "));
         assert_eq!(with_phone["phone"], "+84368983631");
 
         // Từ chối chuỗi chứa ký tự điều khiển hoặc quá dài (>32 ký tự).
-        let bad_ctrl: Value = serde_json::from_str(&build_contact_card_msg_info(
-            "u1",
-            "https://qr",
-            Some("0909\n123456"),
-        ))
-        .unwrap();
+        let bad_ctrl = build_contact_card_msg_info("u1", "https://qr", Some("0909\n123456"));
         assert!(bad_ctrl.get("phone").is_none());
 
         let too_long = "0".repeat(40);
-        let bad_len: Value = serde_json::from_str(&build_contact_card_msg_info(
-            "u1",
-            "https://qr",
-            Some(&too_long),
-        ))
-        .unwrap();
+        let bad_len = build_contact_card_msg_info("u1", "https://qr", Some(&too_long));
         assert!(bad_len.get("phone").is_none());
+    }
+
+    #[test]
+    fn forwards_received_contact_card_as_card() {
+        let card = json!({
+            "action": "recommened.user",
+            "title": "Linh",
+            "href": "https://www.zaloapp.com",
+            "thumb": "https://t",
+            "params": "810680440",
+            "description": "{\"qrCodeUrl\":\"https://qr-talk.zdn.vn/1/810680440/x.jpg\",\"gUid\":\"4NL2S\"}"
+        });
+        let (_, single, info) = build_forward_payload("chat.recommended", &card);
+        assert_eq!(single, 6);
+        assert_eq!(info["contactUid"], "810680440");
+        assert_eq!(info["qrCodeUrl"], "https://qr-talk.zdn.vn/1/810680440/x.jpg");
+        assert!(info.get("phone").is_none());
+
+        let mut no_params = card.clone();
+        no_params.as_object_mut().unwrap().remove("params");
+        let (_, single, info) = build_forward_payload("chat.recommended", &no_params);
+        assert_eq!(single, 6);
+        assert_eq!(info["contactUid"], "4NL2S");
+
+        let mut no_qr = card.clone();
+        no_qr["description"] = json!("{\"gUid\":\"4NL2S\"}");
+        let (_, single, _) = build_forward_payload("chat.recommended", &no_qr);
+        assert_eq!(single, 10);
+
+        let link = json!({"href": "https://a.b", "title": "x"});
+        let (_, single, _) = build_forward_payload("chat.link", &link);
+        assert_eq!(single, 10);
     }
 }

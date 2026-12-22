@@ -379,9 +379,9 @@ fn sync_screenshot_window(
             }
             slot.borrow_mut().opening = true;
             slot.borrow_mut().session_id = session.session_id;
-            let display_bounds = cx
-                .primary_display()
-                .map(|d| d.bounds())
+            let display_bounds = session
+                .target_display_bounds
+                .or_else(|| cx.primary_display().map(|d| d.bounds()))
                 .unwrap_or_else(|| {
                     Bounds::centered(None, ui::zoom::unscaled_window_size(1280.0, 720.0), cx)
                 });
@@ -393,6 +393,7 @@ fn sync_screenshot_window(
                 show: true,
                 is_resizable: false,
                 is_minimizable: false,
+                display_id: session.target_display_id,
                 app_id: Some("zalux-r-screenshot".to_string()),
                 ..Default::default()
             };
@@ -1199,6 +1200,35 @@ fn main() {
                     };
                     let target_thread_id = store.read(cx).active.clone();
                     let lang = store.read(cx).lang();
+                    // Chụp đúng màn hình đang hoạt động: thu thập danh sách màn hình từ GPUI
+                    // (logical bounds) + màn hình chứa cửa sổ chính làm fallback khi OS không đọc được con trỏ.
+                    let all_displays = cx.displays();
+                    let display_meta: Vec<(
+                        gpui::DisplayId,
+                        gpui::Bounds<gpui::Pixels>,
+                    )> = all_displays
+                        .iter()
+                        .map(|d| (d.id(), d.bounds()))
+                        .collect();
+                    let display_rects: Vec<system::screenshot::DisplayRect> = display_meta
+                        .iter()
+                        .map(|(_, b)| system::screenshot::DisplayRect {
+                            x: f32::from(b.origin.x),
+                            y: f32::from(b.origin.y),
+                            w: f32::from(b.size.width),
+                            h: f32::from(b.size.height),
+                        })
+                        .collect();
+                    let main_display_id = {
+                        let main_display = (*main_win_sub.borrow())
+                            .and_then(|h| h.update(cx, |_, w, cx| w.display(cx)).ok().flatten());
+                        main_display.map(|d| d.id())
+                    };
+                    let preferred_display_id = main_display_id
+                        .or_else(|| cx.primary_display().map(|d| d.id()));
+                    let preferred_idx = preferred_display_id
+                        .and_then(|id| all_displays.iter().position(|d| d.id() == id))
+                        .or(if all_displays.is_empty() { None } else { Some(0) });
                     store.update(cx, |s, cx| {
                         s.screenshot_capturing = true;
                         cx.notify();
@@ -1216,8 +1246,55 @@ fn main() {
                                 .timer(std::time::Duration::from_millis(240))
                                 .await;
                         }
-                        let result =
-                            app::spawn_bg(system::screenshot::capture_screen(scale_hint)).await;
+                        let cursor_idx = {
+                            let cursor_displays = display_rects.clone();
+                            let display_ids: Vec<u64> =
+                                display_meta.iter().map(|(id, _)| u64::from(*id)).collect();
+                            app::spawn_bg(async move {
+                                tokio::task::spawn_blocking(move || {
+                                    // Windows: khớp trực tiếp HMONITOR -> DisplayId để không lệch
+                                    // toạ độ vật lý vs logical khi chạy scaling 125%/150%/mixed DPI.
+                                    if let Some(raw_id) =
+                                        system::screenshot::active_cursor_display_id()
+                                    {
+                                        if let Some(idx) =
+                                            display_ids.iter().position(|id| *id == raw_id)
+                                        {
+                                            return Some(idx);
+                                        }
+                                    }
+                                    system::screenshot::active_cursor_point().and_then(|(px, py)| {
+                                        system::screenshot::select_display_for_point(
+                                            &cursor_displays,
+                                            px,
+                                            py,
+                                        )
+                                    })
+                                })
+                                .await
+                                .ok()
+                                .flatten()
+                            })
+                            .await
+                            .ok()
+                            .flatten()
+                        };
+                        let chosen_idx = cursor_idx.or(preferred_idx);
+                        let target_display_id = chosen_idx
+                            .and_then(|i| display_meta.get(i))
+                            .map(|(id, _)| *id);
+                        let target_display_bounds = chosen_idx
+                            .and_then(|i| display_meta.get(i))
+                            .map(|(_, b)| *b);
+                        let capture_target = system::screenshot::CaptureTarget {
+                            displays: display_rects,
+                            preferred_idx: chosen_idx,
+                        };
+                        let result = app::spawn_bg(system::screenshot::capture_screen(
+                            scale_hint,
+                            capture_target,
+                        ))
+                        .await;
                         match result {
                             Ok(Ok(captured)) => {
                                 // Dựng preview GPU ở nền (spawn_blocking): ảnh
@@ -1277,6 +1354,8 @@ fn main() {
                                         bg_preview,
                                         exclude_zalux,
                                         target_thread_id,
+                                        target_display_id,
+                                        target_display_bounds,
                                     });
                                     s.screenshot_capturing = false;
                                     cx.notify();

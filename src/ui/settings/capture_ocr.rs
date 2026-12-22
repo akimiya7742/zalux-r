@@ -2,7 +2,7 @@
 //! và Pillar C (OCR cục bộ). Engine thật được gắn ở các slice sau (S6/S8).
 
 use super::*;
-use super::hotkeys::format_combo_display;
+use super::hotkeys::{format_combo_display, hotkey_status_dot};
 
 impl SettingsModalView {
     pub(super) fn render_capture_ocr_tab(
@@ -126,7 +126,8 @@ impl SettingsModalView {
                 },
             ));
 
-        let shot_row = |label: &'static str, combo: &str| {
+        let shot_row = |label: &'static str, combo: &str, field: &'static str| {
+            let status = self.hotkey_probe_results.get(field).copied();
             div()
                 .w_full()
                 .px(px(12.0))
@@ -147,18 +148,31 @@ impl SettingsModalView {
                 )
                 .child(
                     div()
-                        .px(px(6.5))
-                        .py(px(2.5))
-                        .rounded(px(5.0))
-                        .bg(pal.surface3)
-                        .border_1()
-                        .border_color(pal.border_strong)
-                        .text_size(px(10.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(pal.text)
-                        .whitespace_nowrap()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
                         .flex_shrink_0()
-                        .child(format_combo_display(combo, is_macos)),
+                        .child(hotkey_status_dot(
+                            format!("set-capture-dot-{field}"),
+                            status,
+                            lang,
+                            pal,
+                        ))
+                        .child(
+                            div()
+                                .px(px(6.5))
+                                .py(px(2.5))
+                                .rounded(px(5.0))
+                                .bg(pal.surface3)
+                                .border_1()
+                                .border_color(pal.border_strong)
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(pal.text)
+                                .whitespace_nowrap()
+                                .flex_shrink_0()
+                                .child(format_combo_display(combo, is_macos)),
+                        ),
                 )
                 .into_any_element()
         };
@@ -229,6 +243,7 @@ impl SettingsModalView {
                     .child(shot_row(
                         t(lang, "Chụp kèm Zalux", "Capture with Zalux"),
                         &cfg.hotkeys.screenshot_with_zalux,
+                        "screenshot_with_zalux",
                     ))
                     .child(
                         div()
@@ -238,6 +253,7 @@ impl SettingsModalView {
                             .child(shot_row(
                                 t(lang, "Chụp ẩn Zalux", "Capture hiding Zalux"),
                                 &cfg.hotkeys.screenshot_hide_zalux,
+                                "screenshot_hide_zalux",
                             )),
                     ),
             );

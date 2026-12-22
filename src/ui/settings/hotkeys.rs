@@ -2,7 +2,9 @@
 //! parser tổ hợp phím từ keystroke và giao diện tab + Live Key Recorder.
 
 use super::*;
+use crate::system::hotkey_probe::{probe_tooltip, HotkeyProbeStatus};
 use crate::system::window_state::HotkeyPrefs;
+use std::collections::HashMap;
 
 /// Nhóm hành động phím tắt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,10 +275,44 @@ pub(super) fn combo_from_keystroke(
     HotkeyPrefs::normalize_combo(&parts.join("+"))
 }
 
+/// Chấm tròn 7×7px báo trạng thái khả dụng phím tắt kiểu ShareX kèm tooltip.
+pub(super) fn hotkey_status_dot(
+    id: impl Into<SharedString>,
+    status: Option<HotkeyProbeStatus>,
+    lang: Lang,
+    pal: Palette,
+) -> AnyElement {
+    let tip = match status {
+        Some(status) => probe_tooltip(status, lang),
+        None => t(
+            lang,
+            "Đang kiểm tra khả dụng phím tắt…",
+            "Checking shortcut availability…",
+        ),
+    };
+    let color = match status {
+        Some(HotkeyProbeStatus::Available) => pal.green,
+        Some(HotkeyProbeStatus::TakenBySystem) => pal.danger,
+        Some(HotkeyProbeStatus::LikelyReservedByOs | HotkeyProbeStatus::ConflictInternal) => {
+            pal.amber
+        }
+        None => pal.border_strong,
+    };
+    div()
+        .id(id.into())
+        .size(px(7.0))
+        .rounded_full()
+        .flex_shrink_0()
+        .bg(color)
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn group_card(
     title: &'static str,
     actions: &[HotkeyAction],
+    probes: &HashMap<&'static str, HotkeyProbeStatus>,
     lang: Lang,
     cfg: &window_state::ShellSettings,
     pal: Palette,
@@ -358,6 +394,12 @@ fn group_card(
                     .child(icon(IconKind::Keyboard, 12.0, pal.accent_fg)),
             );
         }
+        let status_dot = hotkey_status_dot(
+            SharedString::from(format!("set-hotkey-dot-{}", action.field_key())),
+            probes.get(action.field_key()).copied(),
+            lang,
+            pal,
+        );
 
         let mut row = div()
             .w_full()
@@ -391,7 +433,15 @@ fn group_card(
                             .child(action.desc(lang)),
                     ),
             )
-            .child(pill);
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.0))
+                    .flex_shrink_0()
+                    .child(status_dot)
+                    .child(pill),
+            );
         if !is_default {
             row = row.child(
                 div()
@@ -410,7 +460,7 @@ fn group_card(
                     .tooltip(move |window, cx| {
                         Tooltip::new(create_tooltip_text(lang)).build(window, cx)
                     })
-                    .on_click(move |_, window, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         let mut inner = serde_json::Map::new();
                         inner.insert(
@@ -423,7 +473,8 @@ fn group_card(
                             Some(window),
                             cx,
                         );
-                    })
+                        this.refresh_hotkey_probes(cx);
+                    }))
                     .child(icon(IconKind::RotateCw, 12.5, pal.muted)),
             );
         }
@@ -496,6 +547,7 @@ impl SettingsModalView {
             Some(window),
             cx,
         );
+        self.refresh_hotkey_probes(cx);
         cx.notify();
     }
 
@@ -549,6 +601,7 @@ impl SettingsModalView {
             Some(window),
             cx,
         );
+        self.refresh_hotkey_probes(cx);
         cx.notify();
         true
     }
@@ -718,6 +771,7 @@ impl SettingsModalView {
                             Some(window),
                             cx,
                         );
+                        this.refresh_hotkey_probes(cx);
                     }))
                     .child(icon(IconKind::RotateCw, 12.5, pal.muted))
                     .child(t(lang, "Khôi phục mặc định", "Restore defaults")),
@@ -729,6 +783,7 @@ impl SettingsModalView {
         let nav_card = group_card(
             HotkeyGroup::Navigation.label(lang),
             &nav_actions,
+            &self.hotkey_probe_results,
             lang,
             cfg,
             pal,
@@ -739,6 +794,7 @@ impl SettingsModalView {
         let shot_card = group_card(
             HotkeyGroup::Screenshot.label(lang),
             &shot_actions,
+            &self.hotkey_probe_results,
             lang,
             cfg,
             pal,
@@ -749,6 +805,7 @@ impl SettingsModalView {
         let sys_card = group_card(
             HotkeyGroup::SystemSecurity.label(lang),
             &sys_actions,
+            &self.hotkey_probe_results,
             lang,
             cfg,
             pal,

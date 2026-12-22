@@ -5,6 +5,7 @@
 pub mod appicon;
 pub mod auth;
 pub mod dock_badge;
+pub mod hotkey_probe;
 pub mod notification;
 pub mod ocr;
 pub mod screenshot;

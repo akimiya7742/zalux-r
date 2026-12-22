@@ -6,6 +6,7 @@ mod font_picker;
 mod hotkeys;
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -1178,6 +1179,10 @@ pub struct SettingsModalView {
     recording_hotkey: Option<HotkeyAction>,
     /// Tổ hợp vừa ghi bị trùng với một hành động khác, chờ người dùng xác nhận ghi đè/huỷ.
     hotkey_conflict: Option<(HotkeyAction, String, &'static str)>,
+    /// Kết quả thăm dò khả dụng từng phím tắt (chấm xanh/đỏ/vàng kiểu ShareX).
+    hotkey_probe_results: HashMap<&'static str, crate::system::hotkey_probe::HotkeyProbeStatus>,
+    /// Thế hệ lần thăm dò gần nhất để bỏ qua kết quả cũ về muộn.
+    hotkey_probe_gen: u64,
     /// Mốc thời gian bắt đầu animation mở modal (180ms ease-out-quint).
     open_anim_start: Option<Instant>,
     /// Mốc thời gian bắt đầu animation đổi tab (140ms; 0ms khi đổi bằng bàn phím).
@@ -1325,6 +1330,8 @@ impl SettingsModalView {
             release_notes_scroll: ScrollHandle::new(),
             recording_hotkey: None,
             hotkey_conflict: None,
+            hotkey_probe_results: HashMap::new(),
+            hotkey_probe_gen: 0,
             open_anim_start: None,
             tab_anim_start: None,
             tab_changed_by_keyboard: false,
@@ -1537,6 +1544,33 @@ impl SettingsModalView {
         });
     }
 
+    /// Thăm dò khả dụng toàn bộ phím tắt ở nền (không chặn UI thread): mỗi lần gọi
+    /// tăng thế hệ để kết quả cũ về muộn không ghi đè kết quả mới hơn.
+    pub(super) fn refresh_hotkey_probes(&mut self, cx: &mut Context<Self>) {
+        self.hotkey_probe_gen = self.hotkey_probe_gen.wrapping_add(1);
+        let gen = self.hotkey_probe_gen;
+        let prefs = self.store.read(cx).shell_settings.hotkeys.clone();
+        cx.spawn(async move |weak, cx| {
+            let results = crate::app::spawn_bg(async move {
+                tokio::task::spawn_blocking(move || {
+                    crate::system::hotkey_probe::probe_all_hotkeys(&prefs)
+                })
+                .await
+                .unwrap_or_default()
+            })
+            .await
+            .ok()
+            .unwrap_or_default();
+            let _ = weak.update(cx, |this, cx| {
+                if this.hotkey_probe_gen == gen {
+                    this.hotkey_probe_results = results;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
         if tab != SettingsTab::Sound && self.playing_file.is_some() {
             sound::stop_preview();
@@ -1559,6 +1593,9 @@ impl SettingsModalView {
         }
         if tab == SettingsTab::Privacy {
             self.load_account_display_seen(false, cx);
+        }
+        if matches!(tab, SettingsTab::CaptureOcr | SettingsTab::Hotkeys) {
+            self.refresh_hotkey_probes(cx);
         }
         cx.notify();
     }
@@ -7332,6 +7369,9 @@ impl Render for SettingsModalView {
             }
             if self.tab == SettingsTab::Privacy {
                 self.load_account_display_seen(false, cx);
+            }
+            if matches!(self.tab, SettingsTab::CaptureOcr | SettingsTab::Hotkeys) {
+                self.refresh_hotkey_probes(cx);
             }
         }
         if self.last_lang != lang {

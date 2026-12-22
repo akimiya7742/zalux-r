@@ -34,7 +34,8 @@ Trước khi mở rộng các mảng tính năng mới, Zalux chuẩn hoá hai n
 
 ### 1. Chụp màn hình tích hợp & Chỉnh sửa nhanh tại chỗ
 - **Liên quan:** [#17](https://github.com/todo-laterx/zalux-r/issues/17)
-- **Mục tiêu:** Chụp nhanh vùng chọn, cửa sổ hoặc toàn màn hình trực tiếp từ Zalux (phím tắt toàn cục & nút nhanh trên thanh soạn tin), hỗ trợ đa nền tảng (Wayland Portal / X11, Windows Graphics Capture, macOS ScreenCaptureKit).
+- **Mục tiêu:** Chụp nhanh vùng chọn, cửa sổ hoặc toàn màn hình trực tiếp từ Zalux (phím tắt nhanh trong ứng dụng kèm chỉ báo trạng thái khả dụng/chiếm phím, nút nhanh trên thanh soạn tin), tự động nhận diện màn hình đang hoạt động theo con trỏ/cửa sổ trên Windows · Linux (X11 & Wayland) · macOS.
+- **Định hướng hệ thống (giai đoạn sau):** Chế độ chụp toàn hệ thống / thay thế công cụ chụp màn hình ngoài (kiểu ShareX với phím tắt toàn cục chạy nền) dự kiến xem xét ở giai đoạn sau để giữ Zalux gọn nhẹ và tránh phụ thuộc quyền nặng của hệ điều hành.
 - **Chỉnh sửa tức thì ngay tại chỗ:** Vẽ mũi tên, khung nhấn mạnh, bút đánh dấu, làm mờ/che thông tin nhạy cảm, chèn ghi chú chữ ngắn ngay trên lớp chụp mà không cần mở công cụ ngoài.
 - **Thao tác 1 chạm:** Gửi thẳng vào khung chat hiện tại, sao chép vào clipboard, lưu tệp, hoặc bấm **Quét chữ (OCR)** ngay trên ảnh vừa chụp.
 

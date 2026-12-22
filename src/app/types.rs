@@ -2762,6 +2762,8 @@ pub struct ScreenshotSession {
     pub bg_preview: Option<std::sync::Arc<gpui::RenderImage>>,
     pub exclude_zalux: bool,
     pub target_thread_id: Option<String>,
+    pub target_display_id: Option<gpui::DisplayId>,
+    pub target_display_bounds: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
 #[cfg(test)]

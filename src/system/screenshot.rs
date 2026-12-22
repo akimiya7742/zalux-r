@@ -24,6 +24,24 @@ pub struct CapturedScreen {
     pub origin_y: i32,
 }
 
+/// Hình chữ nhật một màn hình (toạ độ logical từ GPUI `cx.displays()`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DisplayRect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+/// Thông tin màn hình gợi ý truyền từ UI xuống backend chụp nền.
+#[derive(Clone, Debug, Default)]
+pub struct CaptureTarget {
+    /// Tất cả màn hình hiện có (cùng hệ toạ độ với `preferred`).
+    pub displays: Vec<DisplayRect>,
+    /// Chỉ số màn hình chứa cửa sổ Zalux (fallback khi OS không đọc được con trỏ toàn cục).
+    pub preferred_idx: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CaptureError {
     Cancelled,
@@ -147,6 +165,106 @@ fn normalize_scale(scale_hint: f32) -> f32 {
     } else {
         1.0
     }
+}
+
+/// Tìm màn hình chứa điểm `(px, py)`; nếu nằm ngoài mọi màn hình (kể cả
+/// sát mép ngoài) chọn màn hình có khoảng cách Euclid gần nhất tới hình chữ nhật.
+pub fn select_display_for_point(displays: &[DisplayRect], px: f32, py: f32) -> Option<usize> {
+    if displays.is_empty() {
+        return None;
+    }
+    if let Some(idx) = displays.iter().position(|d| {
+        d.w > 0.0 && d.h > 0.0 && px >= d.x && px < d.x + d.w && py >= d.y && py < d.y + d.h
+    }) {
+        return Some(idx);
+    }
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, d) in displays.iter().enumerate() {
+        let dx = if px < d.x {
+            d.x - px
+        } else if px > d.x + d.w {
+            px - (d.x + d.w)
+        } else {
+            0.0
+        };
+        let dy = if py < d.y {
+            d.y - py
+        } else if py > d.y + d.h {
+            py - (d.y + d.h)
+        } else {
+            0.0
+        };
+        let dist2 = dx * dx + dy * dy;
+        if best.is_none_or(|(_, b)| dist2 < b) {
+            best = Some((idx, dist2));
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+/// Cắt ảnh chụp gộp nhiều màn hình (panorama) về đúng màn hình `target_idx`.
+/// Nếu ảnh thực chất chỉ là ảnh một màn hình (portal/compositor đã cắt sẵn) thì
+/// giữ nguyên, tránh cắt nhầm.
+pub fn crop_captured_to_display(
+    img: image::RgbaImage,
+    displays: &[DisplayRect],
+    target_idx: usize,
+) -> image::RgbaImage {
+    if displays.len() <= 1 || target_idx >= displays.len() {
+        return img;
+    }
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for d in displays {
+        min_x = min_x.min(d.x);
+        min_y = min_y.min(d.y);
+        max_x = max_x.max(d.x + d.w);
+        max_y = max_y.max(d.y + d.h);
+    }
+    let union_w = max_x - min_x;
+    let union_h = max_y - min_y;
+    if !(union_w > 0.0 && union_h > 0.0) {
+        return img;
+    }
+    let target = displays[target_idx];
+    if !(target.w > 0.0 && target.h > 0.0) {
+        return img;
+    }
+    let img_w = img.width() as f32;
+    let img_h = img.height() as f32;
+    if !(img_w > 0.0 && img_h > 0.0) {
+        return img;
+    }
+    let ratio_err = |w: f32, h: f32, bw: f32, bh: f32| -> f32 {
+        if !(w > 0.0 && h > 0.0 && bw > 0.0 && bh > 0.0) {
+            return f32::INFINITY;
+        }
+        ((w / bw) / (h / bh) - 1.0).abs()
+    };
+    let err_union = ratio_err(img_w, img_h, union_w, union_h);
+    let err_target = ratio_err(img_w, img_h, target.w, target.h);
+    let looks_like_union = err_union <= 0.18;
+    let clearly_multi_monitor = err_target > err_union + 0.05
+        || (img_w >= target.w * 1.9 && img_h >= target.h * 1.9);
+    if !(looks_like_union && clearly_multi_monitor) {
+        return img;
+    }
+
+    let cx = ((target.x - min_x) / union_w * img_w)
+        .round()
+        .clamp(0.0, (img_w - 1.0).max(0.0)) as u32;
+    let cy = ((target.y - min_y) / union_h * img_h)
+        .round()
+        .clamp(0.0, (img_h - 1.0).max(0.0)) as u32;
+    let cw = (target.w / union_w * img_w)
+        .round()
+        .clamp(1.0, (img_w - cx as f32).max(1.0)) as u32;
+    let ch = (target.h / union_h * img_h)
+        .round()
+        .clamp(1.0, (img_h - cy as f32).max(1.0)) as u32;
+    image::imageops::crop_imm(&img, cx, cy, cw, ch).to_image()
 }
 
 fn captured_from_rgba(
@@ -376,21 +494,121 @@ pub fn format_hotkey_hint(combo: &str, is_macos: bool) -> String {
     }
 }
 
-/// Chụp toàn màn hình. Chỉ chạy trên nền (`spawn_bg`), không chặn UI.
-pub async fn capture_screen(scale_hint: f32) -> Result<CapturedScreen, CaptureError> {
+/// Lấy `DisplayId` thô (`HMONITOR as u64`) của màn hình đang chứa con trỏ trên Windows
+/// để khớp chính xác 1:1 với `gpui::DisplayId` bất kể tỷ lệ DPI (125%/150%/mixed DPI).
+#[cfg(target_os = "windows")]
+pub fn active_cursor_display_id() -> Option<u64> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{MonitorFromPoint, MONITOR_DEFAULTTONEAREST};
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut pt) == 0 {
+            return None;
+        }
+        let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+        if hmon.is_null() {
+            None
+        } else {
+            Some(hmon as usize as u64)
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn active_cursor_display_id() -> Option<u64> {
+    None
+}
+
+/// Lấy toạ độ con trỏ chuột toàn cục (logical, cùng hệ với `DisplayRect`) nếu
+/// hệ điều hành cho phép. Linux Wayland trả `None` (dùng `preferred_idx` từ UI).
+#[cfg(target_os = "windows")]
+pub fn active_cursor_point() -> Option<(f32, f32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+
+    let mut pt = POINT { x: 0, y: 0 };
+    unsafe {
+        if GetCursorPos(&mut pt) != 0 {
+            Some((pt.x as f32, pt.y as f32))
+        } else {
+            None
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGEventCreate(source: *const std::ffi::c_void) -> *mut std::ffi::c_void;
+    fn CGEventGetLocation(event: *const std::ffi::c_void) -> CGPoint;
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    fn CFRelease(cf: *const std::ffi::c_void);
+}
+
+#[cfg(target_os = "macos")]
+pub fn active_cursor_point() -> Option<(f32, f32)> {
+    unsafe {
+        let ev = CGEventCreate(std::ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let pt = CGEventGetLocation(ev);
+        CFRelease(ev);
+        Some((pt.x as f32, pt.y as f32))
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn active_cursor_point() -> Option<(f32, f32)> {
+    if linux_env_present("WAYLAND_DISPLAY") || !linux_env_present("DISPLAY") {
+        return None;
+    }
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    let (conn, screen_num) = x11rb::connect(None).ok()?;
+    let root = conn.setup().roots.get(screen_num)?.root;
+    let reply = conn.query_pointer(root).ok()?.reply().ok()?;
+    Some((reply.root_x as f32, reply.root_y as f32))
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+pub fn active_cursor_point() -> Option<(f32, f32)> {
+    None
+}
+
+/// Chụp màn hình đang hoạt động. Chỉ chạy trên nền (`spawn_bg`), không chặn UI.
+pub async fn capture_screen(
+    scale_hint: f32,
+    target: CaptureTarget,
+) -> Result<CapturedScreen, CaptureError> {
     #[cfg(target_os = "linux")]
     {
-        return capture_linux(scale_hint).await;
+        return capture_linux(scale_hint, target).await;
     }
     #[cfg(target_os = "windows")]
     {
-        return tokio::task::spawn_blocking(move || capture_windows_blocking(scale_hint))
+        return tokio::task::spawn_blocking(move || capture_windows_blocking(scale_hint, target))
             .await
             .map_err(|e| CaptureError::Failed(format!("luồng chụp Windows lỗi: {e}")))?;
     }
     #[cfg(target_os = "macos")]
     {
-        return tokio::task::spawn_blocking(move || capture_macos_blocking(scale_hint))
+        return tokio::task::spawn_blocking(move || capture_macos_blocking(scale_hint, target))
             .await
             .map_err(|e| CaptureError::Failed(format!("luồng chụp macOS lỗi: {e}")))?;
     }
@@ -452,9 +670,14 @@ fn capture_via_cli_linux(
 }
 
 /// Chụp qua X11 `x11rb` (chạy đồng bộ, gọi từ `spawn_blocking`).
+/// Ưu tiên RandR monitor đang chứa con trỏ; fallback chụp cả root rồi cắt theo `target`.
 #[cfg(target_os = "linux")]
-fn capture_x11_blocking(scale_hint: f32) -> Result<CapturedScreen, CaptureError> {
+fn capture_x11_blocking(
+    scale_hint: f32,
+    target: CaptureTarget,
+) -> Result<CapturedScreen, CaptureError> {
     use x11rb::connection::Connection as _;
+    use x11rb::protocol::randr;
     use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, ImageOrder};
 
     let (conn, screen_num) = x11rb::connect(None)
@@ -467,12 +690,69 @@ fn capture_x11_blocking(scale_hint: f32) -> Result<CapturedScreen, CaptureError>
     let root = screen.root;
     let w = screen.width_in_pixels;
     let h = screen.height_in_pixels;
+    let msb_first = setup.image_byte_order == ImageOrder::MSB_FIRST;
+
+    // RandR ≥ 1.5: chụp đúng màn hình vật lý đang chứa con trỏ.
+    let cursor = conn
+        .query_pointer(root)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| (reply.root_x as f32, reply.root_y as f32));
+    if let Some((cursor_x, cursor_y)) = cursor {
+        if let Ok(monitors_cookie) = randr::get_monitors(&conn, root, true) {
+            if let Ok(monitors_reply) = monitors_cookie.reply() {
+                let rects: Vec<DisplayRect> = monitors_reply
+                    .monitors
+                    .iter()
+                    .map(|m| DisplayRect {
+                        x: m.x as f32,
+                        y: m.y as f32,
+                        w: m.width as f32,
+                        h: m.height as f32,
+                    })
+                    .collect();
+                if let Some(idx) = select_display_for_point(&rects, cursor_x, cursor_y) {
+                    if let Some(m) = monitors_reply.monitors.get(idx) {
+                        if m.width > 0 && m.height > 0 {
+                            if let Ok(image_cookie) = conn.get_image(
+                                ImageFormat::Z_PIXMAP,
+                                root,
+                                m.x,
+                                m.y,
+                                m.width,
+                                m.height,
+                                u32::MAX,
+                            ) {
+                                if let Ok(image_reply) = image_cookie.reply() {
+                                    if let Some(rgba) = x11_zpixmap_to_rgba(
+                                        &image_reply.data,
+                                        m.width as u32,
+                                        m.height as u32,
+                                        image_reply.depth,
+                                        msb_first,
+                                    ) {
+                                        return Ok(captured_from_rgba(
+                                            rgba,
+                                            scale_hint,
+                                            m.x as i32,
+                                            m.y as i32,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: chụp toàn bộ root rồi cắt theo màn hình mục tiêu (nếu ảnh gộp nhiều màn hình).
     if w == 0 || h == 0 {
         return Err(CaptureError::Failed(
             "X11 root screen có kích thước rỗng".to_string(),
         ));
     }
-    let msb_first = setup.image_byte_order == ImageOrder::MSB_FIRST;
     let reply = conn
         .get_image(ImageFormat::Z_PIXMAP, root, 0, 0, w, h, u32::MAX)
         .map_err(|e| CaptureError::Failed(format!("X11 GetImage: {e}")))?
@@ -485,7 +765,27 @@ fn capture_x11_blocking(scale_hint: f32) -> Result<CapturedScreen, CaptureError>
                 reply.depth, w, h
             ))
         })?;
-    Ok(captured_from_rgba(rgba, scale_hint, 0, 0))
+    let captured = captured_from_rgba(rgba, scale_hint, 0, 0);
+    Ok(apply_display_crop_linux(captured, &target))
+}
+
+/// Cắt ảnh đã chụp về màn hình `preferred_idx` (nếu nhiều màn hình) và cập nhật
+/// kích thước + toạ độ gốc cho editor.
+#[cfg(target_os = "linux")]
+fn apply_display_crop_linux(mut captured: CapturedScreen, target: &CaptureTarget) -> CapturedScreen {
+    if target.displays.len() <= 1 {
+        return captured;
+    }
+    let idx = target.preferred_idx.unwrap_or(0);
+    if idx >= target.displays.len() {
+        return captured;
+    }
+    captured.rgba = crop_captured_to_display(captured.rgba, &target.displays, idx);
+    captured.width = captured.rgba.width();
+    captured.height = captured.rgba.height();
+    captured.origin_x = target.displays[idx].x.round() as i32;
+    captured.origin_y = target.displays[idx].y.round() as i32;
+    captured
 }
 
 /// Chụp qua XDG Desktop Portal `org.freedesktop.portal.Screenshot` (zbus).
@@ -582,11 +882,14 @@ async fn capture_via_portal_linux(scale_hint: f32) -> Result<CapturedScreen, Cap
 }
 
 #[cfg(target_os = "linux")]
-async fn capture_linux(scale_hint: f32) -> Result<CapturedScreen, CaptureError> {
+async fn capture_linux(
+    scale_hint: f32,
+    target: CaptureTarget,
+) -> Result<CapturedScreen, CaptureError> {
     let is_wayland = linux_env_present("WAYLAND_DISPLAY");
     if is_wayland {
         match capture_via_portal_linux(scale_hint).await {
-            Ok(captured) => return Ok(captured),
+            Ok(captured) => return Ok(apply_display_crop_linux(captured, &target)),
             // Người dùng chủ động huỷ: không chạy fallback nào khác.
             Err(CaptureError::Cancelled) => return Err(CaptureError::Cancelled),
             Err(portal_err) => {
@@ -594,6 +897,7 @@ async fn capture_linux(scale_hint: f32) -> Result<CapturedScreen, CaptureError> 
                     capture_via_cli_linux(
                         &[
                             ("grim", &["{tmp}"]),
+                            ("spectacle", &["-b", "-n", "-m", "-o", "{tmp}"]),
                             ("spectacle", &["-b", "-n", "-f", "-o", "{tmp}"]),
                             ("gnome-screenshot", &["-f", "{tmp}"]),
                         ],
@@ -603,11 +907,12 @@ async fn capture_linux(scale_hint: f32) -> Result<CapturedScreen, CaptureError> 
                 .await
                 .map_err(|e| CaptureError::Failed(format!("luồng chụp CLI lỗi: {e}")))?;
                 match cli {
-                    Ok(captured) => return Ok(captured),
+                    Ok(captured) => return Ok(apply_display_crop_linux(captured, &target)),
                     Err(cli_err) => {
                         if linux_env_present("DISPLAY") {
+                            let target_x11 = target.clone();
                             let x11 = tokio::task::spawn_blocking(move || {
-                                capture_x11_blocking(scale_hint)
+                                capture_x11_blocking(scale_hint, target_x11)
                             })
                             .await
                             .map_err(|e| {
@@ -628,15 +933,19 @@ async fn capture_linux(scale_hint: f32) -> Result<CapturedScreen, CaptureError> 
     }
 
     // Nhánh X11 thuần (hoặc fallback khi Wayland nhưng không có DISPLAY).
-    let x11_result = tokio::task::spawn_blocking(move || capture_x11_blocking(scale_hint))
-        .await
-        .map_err(|e| CaptureError::Failed(format!("luồng X11 lỗi: {e}")))?;
+    let target_x11 = target.clone();
+    let x11_result = tokio::task::spawn_blocking(move || {
+        capture_x11_blocking(scale_hint, target_x11)
+    })
+    .await
+    .map_err(|e| CaptureError::Failed(format!("luồng X11 lỗi: {e}")))?;
     match x11_result {
         Ok(captured) => Ok(captured),
         Err(x11_err) => {
             let cli = tokio::task::spawn_blocking(move || {
                 capture_via_cli_linux(
                     &[
+                        ("spectacle", &["-b", "-n", "-m", "-o", "{tmp}"]),
                         ("spectacle", &["-b", "-n", "-f", "-o", "{tmp}"]),
                         ("gnome-screenshot", &["-f", "{tmp}"]),
                         ("import", &["-window", "root", "{tmp}"]),
@@ -646,10 +955,11 @@ async fn capture_linux(scale_hint: f32) -> Result<CapturedScreen, CaptureError> 
             })
             .await
             .map_err(|e| CaptureError::Failed(format!("luồng chụp CLI lỗi: {e}")))?;
-            cli.map_err(|cli_err| match x11_err {
+            let captured = cli.map_err(|cli_err| match x11_err {
                 CaptureError::BackendUnavailable(_) => cli_err,
                 other => other,
-            })
+            })?;
+            Ok(apply_display_crop_linux(captured, &target))
         }
     }
 }
@@ -659,7 +969,11 @@ async fn capture_linux(scale_hint: f32) -> Result<CapturedScreen, CaptureError> 
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "windows")]
-fn capture_windows_blocking(scale_hint: f32) -> Result<CapturedScreen, CaptureError> {
+fn capture_windows_blocking(
+    scale_hint: f32,
+    _target: CaptureTarget,
+) -> Result<CapturedScreen, CaptureError> {
+    use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::Graphics::Gdi::*;
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -695,15 +1009,32 @@ fn capture_windows_blocking(scale_hint: f32) -> Result<CapturedScreen, CaptureEr
     }
 
     unsafe {
+        // Chụp đúng duy nhất màn hình đang chứa con trỏ chuột.
         let mut x = 0;
         let mut y = 0;
-        let mut w = GetSystemMetrics(SM_CXSCREEN);
-        let mut h = GetSystemMetrics(SM_CYSCREEN);
-        if w <= 0 || h <= 0 {
-            x = GetSystemMetrics(SM_XVIRTUALSCREEN);
-            y = GetSystemMetrics(SM_YVIRTUALSCREEN);
-            w = GetSystemMetrics(SM_CXVIRTUALSCREEN);
-            h = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        let mut w = 0;
+        let mut h = 0;
+        let mut pt = POINT { x: 0, y: 0 };
+        let mut got_monitor = false;
+        if GetCursorPos(&mut pt) != 0 {
+            let hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+            if !hmon.is_null() {
+                let mut info: MONITORINFO = std::mem::zeroed();
+                info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(hmon, &mut info) != 0 {
+                    x = info.rcMonitor.left;
+                    y = info.rcMonitor.top;
+                    w = info.rcMonitor.right - info.rcMonitor.left;
+                    h = info.rcMonitor.bottom - info.rcMonitor.top;
+                    got_monitor = w > 0 && h > 0;
+                }
+            }
+        }
+        if !got_monitor {
+            x = 0;
+            y = 0;
+            w = GetSystemMetrics(SM_CXSCREEN);
+            h = GetSystemMetrics(SM_CYSCREEN);
         }
         if w <= 0 || h <= 0 {
             return Err(CaptureError::BackendUnavailable(
@@ -798,13 +1129,32 @@ fn capture_windows_blocking(scale_hint: f32) -> Result<CapturedScreen, CaptureEr
 // ---------------------------------------------------------------------------
 
 #[cfg(target_os = "macos")]
-fn capture_macos_blocking(scale_hint: f32) -> Result<CapturedScreen, CaptureError> {
+fn capture_macos_blocking(scale_hint: f32, target: CaptureTarget) -> Result<CapturedScreen, CaptureError> {
     let tmp = unique_temp_png("shot-mac");
     let _guard = TempPngGuard::new(tmp.clone());
     let tmp_str = tmp.to_string_lossy().into_owned();
-    let out = std::process::Command::new("/usr/sbin/screencapture")
-        .args(["-x", "-t", "png", &tmp_str])
-        .stdin(std::process::Stdio::null())
+    let cursor_idx = active_cursor_point()
+        .and_then(|(px, py)| select_display_for_point(&target.displays, px, py));
+    let chosen_idx = cursor_idx.or(target.preferred_idx);
+    let rect = chosen_idx
+        .and_then(|idx| target.displays.get(idx))
+        .copied()
+        .filter(|d| d.w >= 1.0 && d.h >= 1.0);
+    let mut cmd = std::process::Command::new("/usr/sbin/screencapture");
+    cmd.stdin(std::process::Stdio::null());
+    cmd.args(["-x", "-t", "png"]);
+    if let Some(d) = rect {
+        let spec = format!(
+            "{},{},{},{}",
+            d.x.round() as i32,
+            d.y.round() as i32,
+            d.w.round() as i32,
+            d.h.round() as i32
+        );
+        cmd.arg("-R").arg(&spec);
+    }
+    cmd.arg(&tmp_str);
+    let out = cmd
         .output()
         .map_err(|e| CaptureError::BackendUnavailable(format!("chạy screencapture: {e}")))?;
     let exists = std::fs::metadata(&tmp).is_ok_and(|m| m.is_file() && m.len() > 0);
@@ -912,5 +1262,147 @@ mod tests {
         let failed = CaptureError::Failed("boom-xyz".to_string());
         assert!(failed.user_message(Lang::Vi).contains("boom-xyz"));
         assert!(failed.user_message(Lang::En).contains("boom-xyz"));
+    }
+
+    #[test]
+    fn select_display_for_point_picks_containing_or_nearest_monitor() {
+        let primary = DisplayRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let left = DisplayRect {
+            x: -1920.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let horizontal = [primary, left];
+        assert_eq!(select_display_for_point(&horizontal, 10.0, 10.0), Some(0));
+        assert_eq!(select_display_for_point(&horizontal, -10.0, 500.0), Some(1));
+        assert_eq!(
+            select_display_for_point(&horizontal, -1919.0, 0.0),
+            Some(1)
+        );
+        // Điểm sát mép ngoài -> màn gần nhất.
+        assert_eq!(select_display_for_point(&horizontal, 1925.0, 300.0), Some(0));
+        assert_eq!(
+            select_display_for_point(&horizontal, -1930.0, 300.0),
+            Some(1)
+        );
+
+        let top = DisplayRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let bottom = DisplayRect {
+            x: 0.0,
+            y: 1080.0,
+            w: 1920.0,
+            h: 1080.0,
+        };
+        let vertical = [top, bottom];
+        assert_eq!(select_display_for_point(&vertical, 50.0, 500.0), Some(0));
+        assert_eq!(select_display_for_point(&vertical, 50.0, 1090.0), Some(1));
+        assert_eq!(select_display_for_point(&vertical, 50.0, 2200.0), Some(1));
+        assert_eq!(select_display_for_point(&vertical, 50.0, -5.0), Some(0));
+        assert_eq!(select_display_for_point(&[], 0.0, 0.0), None);
+    }
+
+    #[test]
+    fn crop_captured_to_display_handles_horizontal_vertical_and_single_monitor() {
+        let red = image::Rgba([255, 0, 0, 255]);
+        let blue = image::Rgba([0, 0, 255, 255]);
+        let green = image::Rgba([0, 255, 0, 255]);
+        let yellow = image::Rgba([255, 255, 0, 255]);
+
+        let horizontal_displays = [
+            DisplayRect {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0,
+            },
+            DisplayRect {
+                x: 1920.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0,
+            },
+        ];
+        let merged_h = image::RgbaImage::from_fn(3840, 1080, |x, _| {
+            if x < 1920 {
+                red
+            } else {
+                blue
+            }
+        });
+        let left = crop_captured_to_display(merged_h.clone(), &horizontal_displays, 0);
+        assert_eq!((left.width(), left.height()), (1920, 1080));
+        assert_eq!(left.get_pixel(0, 0).0, red.0);
+        assert_eq!(left.get_pixel(1919, 1079).0, red.0);
+        let right = crop_captured_to_display(merged_h.clone(), &horizontal_displays, 1);
+        assert_eq!((right.width(), right.height()), (1920, 1080));
+        assert_eq!(right.get_pixel(0, 0).0, blue.0);
+        assert_eq!(right.get_pixel(1919, 1079).0, blue.0);
+
+        let vertical_displays = [
+            DisplayRect {
+                x: 0.0,
+                y: 0.0,
+                w: 1920.0,
+                h: 1080.0,
+            },
+            DisplayRect {
+                x: 0.0,
+                y: 1080.0,
+                w: 1920.0,
+                h: 1080.0,
+            },
+        ];
+        let merged_v = image::RgbaImage::from_fn(1920, 2160, |_, y| {
+            if y < 1080 {
+                green
+            } else {
+                yellow
+            }
+        });
+        let top = crop_captured_to_display(merged_v.clone(), &vertical_displays, 0);
+        assert_eq!((top.width(), top.height()), (1920, 1080));
+        assert_eq!(top.get_pixel(10, 10).0, green.0);
+        let bottom = crop_captured_to_display(merged_v, &vertical_displays, 1);
+        assert_eq!((bottom.width(), bottom.height()), (1920, 1080));
+        assert_eq!(bottom.get_pixel(10, 10).0, yellow.0);
+
+        // Ảnh portal/compositor đã cắt sẵn đúng 1 màn hình -> không cắt nhầm.
+        let single_img = image::RgbaImage::from_pixel(1920, 1080, red);
+        let unchanged = crop_captured_to_display(single_img, &horizontal_displays, 0);
+        assert_eq!((unchanged.width(), unchanged.height()), (1920, 1080));
+        assert_eq!(unchanged.get_pixel(0, 0).0, red.0);
+
+        // Cấu hình chỉ 1 màn hình -> giữ nguyên ảnh.
+        let one_display = [DisplayRect {
+            x: 0.0,
+            y: 0.0,
+            w: 1920.0,
+            h: 1080.0,
+        }];
+        let untouched = crop_captured_to_display(merged_h, &one_display, 0);
+        assert_eq!((untouched.width(), untouched.height()), (3840, 1080));
+
+        // HiDPI 2x: ảnh gộp 7680x2160 -> màn trái 3840x2160.
+        let merged_hidpi = image::RgbaImage::from_fn(7680, 2160, |x, _| {
+            if x < 3840 {
+                red
+            } else {
+                blue
+            }
+        });
+        let left_hidpi = crop_captured_to_display(merged_hidpi, &horizontal_displays, 0);
+        assert_eq!((left_hidpi.width(), left_hidpi.height()), (3840, 2160));
+        assert_eq!(left_hidpi.get_pixel(3839, 2159).0, red.0);
     }
 }

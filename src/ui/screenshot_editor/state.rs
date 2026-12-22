@@ -6,8 +6,8 @@
 //! hit-testing, undo/redo, nudge 1px/10px, zoom kính lúp và neo toolbar.
 
 use crate::app::screenshot_raster::{
-    Annotation, AnnotationKind, BubbleStyle, BlurMode, CropRect, DrawTool, font_size,
-    highlighter_width, step_radius, stroke_width,
+    Annotation, AnnotationKind, BubbleStyle, BlurMode, CropRect, DrawTool, arrow_geometry,
+    font_size, highlighter_width, step_radius, stroke_width,
 };
 
 /// Các mức phóng đại kính lúp pixel.
@@ -621,14 +621,8 @@ impl EditorState {
                 }
                 if matches!(ann.kind, AnnotationKind::Arrow { .. }) {
                     // Đầu mũi tên: tam giác quanh điểm cuối.
-                    let (dx, dy) = (x2 - x1, y2 - y1);
-                    let len = (dx * dx + dy * dy).sqrt().max(0.5);
-                    let (ux, uy) = (dx / len, dy / len);
-                    let head = (stroke_width(ann.size_level) * 4.0).clamp(14.0, 46.0).min(len);
-                    let half = head * 0.42;
-                    let base = (x2 - ux * head, y2 - uy * head);
-                    let p1 = (base.0 - uy * half, base.1 + ux * half);
-                    let p2 = (base.0 + uy * half, base.1 - ux * half);
+                    let (_, p1, p2) =
+                        arrow_geometry((*x1, *y1), (*x2, *y2), stroke_width(ann.size_level));
                     return point_in_triangle(ix, iy, (*x2, *y2), p1, p2);
                 }
                 false

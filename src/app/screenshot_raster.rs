@@ -796,6 +796,27 @@ fn draw_ellipse_outline(
     }
 }
 
+/// Returns `(shaft_end, wing1, wing2)` for an arrow from `a` to tip `b`.
+pub fn arrow_geometry(
+    a: (f32, f32),
+    b: (f32, f32),
+    width: f32,
+) -> ((f32, f32), (f32, f32), (f32, f32)) {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len = dx.hypot(dy).max(0.5);
+    let (ux, uy) = (dx / len, dy / len);
+    let head = (width * 4.0).clamp(14.0, 46.0).min(len.max(6.0));
+    let half = head * 0.42;
+    let base = (b.0 - ux * head, b.1 - uy * head);
+    // End the shaft inside the head, where the head is wider than the shaft, so no nub or cap shows at the tip.
+    let shaft_len = (len - head * 0.8).max(0.0);
+    (
+        (a.0 + ux * shaft_len, a.1 + uy * shaft_len),
+        (base.0 - uy * half, base.1 + ux * half),
+        (base.0 + uy * half, base.1 - ux * half),
+    )
+}
+
 fn draw_arrow(
     img: &mut image::RgbaImage,
     a: (f32, f32),
@@ -803,19 +824,12 @@ fn draw_arrow(
     width: f32,
     rgb: u32,
 ) {
-    draw_segment(img, a, b, width, rgb, 1.0);
-    let dx = b.0 - a.0;
-    let dy = b.1 - a.1;
-    let len = (dx * dx + dy * dy).sqrt();
-    if len < 1.0 {
+    if (b.0 - a.0).hypot(b.1 - a.1) < 1.0 {
+        draw_segment(img, a, b, width, rgb, 1.0);
         return;
     }
-    let (ux, uy) = (dx / len, dy / len);
-    let head_len = (width * 4.0).clamp(14.0, 46.0).min(len.max(6.0));
-    let head_half = head_len * 0.42;
-    let base = (b.0 - ux * head_len, b.1 - uy * head_len);
-    let p1 = (base.0 - uy * head_half, base.1 + ux * head_half);
-    let p2 = (base.0 + uy * head_half, base.1 - ux * head_half);
+    let (shaft_end, p1, p2) = arrow_geometry(a, b, width);
+    draw_segment(img, a, shaft_end, width, rgb, 1.0);
     fill_triangle(img, b, p1, p2, rgb, 1.0);
 }
 
@@ -1628,6 +1642,24 @@ mod tests {
         );
         assert_eq!(sub.dimensions(), (60, 60));
         assert!(is_color(sub.get_pixel(30, 10), 0x22c55e), "arrow dịch gốc cắt");
+    }
+
+    #[test]
+    fn arrow_tip_has_no_shaft_overshoot() {
+        let screen = white_image(80, 60);
+        let crop = CropRect { x: 0.0, y: 0.0, w: 80.0, h: 60.0 };
+        let anns = vec![Annotation {
+            id: 1,
+            color_rgb: 0x22c55e,
+            size_level: 2,
+            kind: AnnotationKind::Arrow { x1: 10.0, y1: 30.0, x2: 60.0, y2: 30.0 },
+        }];
+        let out = rasterize_selection(&screen, crop, &anns, 1.0);
+        let green = image::Rgba([0x22, 0xc5, 0x5e, out.get_pixel(30, 30)[3]]);
+        assert_eq!(out.get_pixel(30, 30), &green, "shaft");
+        assert_eq!(out.get_pixel(55, 30), &green, "head body");
+        let past = out.get_pixel(63, 30);
+        assert_eq!(&past.0[..3], &[255, 255, 255], "no overshoot past apex");
     }
 
     #[test]

@@ -428,6 +428,12 @@ fn sync_screenshot_window(
                     sl.opening = false;
                     if still_open {
                         sl.handle = Some(handle);
+                        drop(sl);
+                        // Hide mode minimized the main window, so Windows' foreground lock would leave this window behind other apps.
+                        #[cfg(not(target_os = "linux"))]
+                        if handle.update(cx, |_, window, _| window.activate_window()).is_ok() {
+                            cx.update(|cx| cx.activate(true));
+                        }
                     } else {
                         drop(sl);
                         let _ = handle.update(cx, |_, window, _| window.remove_window());

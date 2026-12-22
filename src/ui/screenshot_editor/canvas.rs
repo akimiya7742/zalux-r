@@ -13,8 +13,8 @@ use gpui::{
 };
 
 use crate::app::screenshot_raster::{
-    Annotation, AnnotationKind, BubbleStyle, CropRect, contrast_ink_rgb, font_size,
-    highlighter_width, speech_bubble_contour, step_radius, stroke_width,
+    Annotation, AnnotationKind, BubbleStyle, CropRect, arrow_geometry, contrast_ink_rgb,
+    font_size, highlighter_width, speech_bubble_contour, step_radius, stroke_width,
 };
 use crate::i18n::Lang;
 use crate::ui::screenshot_editor::state::EditorState;
@@ -358,15 +358,8 @@ pub fn build_canvas(
                         stroke_path(origin, &[*a, *b], false, *width, *color, window);
                     }
                     PaintKind::Arrow { a, b, width, color } => {
-                        stroke_path(origin, &[*a, *b], false, *width, *color, window);
-                        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-                        let len = (dx * dx + dy * dy).sqrt().max(0.5);
-                        let (ux, uy) = (dx / len, dy / len);
-                        let head = (*width * 4.0).clamp(12.0, 44.0).min(len.max(6.0));
-                        let half = head * 0.42;
-                        let base = (b.0 - ux * head, b.1 - uy * head);
-                        let p1 = (base.0 - uy * half, base.1 + ux * half);
-                        let p2 = (base.0 + uy * half, base.1 - ux * half);
+                        let (shaft_end, p1, p2) = arrow_geometry(*a, *b, *width);
+                        stroke_path(origin, &[*a, shaft_end], false, *width, *color, window);
                         fill_polygon(origin, &[*b, p1, p2], *color, window);
                     }
                     PaintKind::Polyline { pts, width, color } => {

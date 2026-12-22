@@ -352,13 +352,18 @@ fn state() -> &'static Mutex<FilterState> {
     STATE.get_or_init(|| Mutex::new(FilterState::default()))
 }
 
-fn should_play_incoming_sound(cfg: &ShellSettings, msg: &IncomingMessage, now: i64) -> bool {
+fn should_play_incoming_sound(
+    cfg: &ShellSettings,
+    focused: bool,
+    msg: &IncomingMessage,
+    now: i64,
+) -> bool {
     if !cfg.sound || msg.mine || msg.muted {
         return false;
     }
-    // Đang trò chuyện ngay trong hội thoại này thì không kêu (trừ khi bật
-    // thông báo cả khi cửa sổ đang focus) — #123.
-    if msg.active_thread && !cfg.notify_when_focused {
+    // Đang trò chuyện ngay trong hội thoại này khi cửa sổ đang focus thì không kêu
+    // (trừ khi bật thông báo cả khi cửa sổ đang focus) — #123/#214.
+    if focused && msg.active_thread && !cfg.notify_when_focused {
         return false;
     }
     let prev = LAST_SOUND_MS.load(std::sync::atomic::Ordering::Relaxed);
@@ -394,7 +399,7 @@ pub fn notify_incoming(msg: IncomingMessage) {
     let focused = super::tray::window_focused();
     let cfg = window_state::settings();
     let now = now_ms();
-    if should_play_incoming_sound(&cfg, &msg, now) {
+    if should_play_incoming_sound(&cfg, focused, &msg, now) {
         super::sound::play_notification_sound();
     }
     let req = {
@@ -1217,28 +1222,31 @@ mod tests {
         c.sound = true;
         c.notify_when_focused = false;
         let m = msg("t1", "Lan", "hi");
-        assert!(should_play_incoming_sound(&c, &m, 10_000));
+        assert!(should_play_incoming_sound(&c, true, &m, 10_000));
         // Trong cửa sổ debounce 1.5s không phát chồng
-        assert!(!should_play_incoming_sound(&c, &m, 10_800));
+        assert!(!should_play_incoming_sound(&c, true, &m, 10_800));
         // Sau 1.5s phát lại bình thường
-        assert!(should_play_incoming_sound(&c, &m, 12_000));
+        assert!(should_play_incoming_sound(&c, true, &m, 12_000));
         // Tin của mình hoặc hội thoại mute hoặc tắt sound -> im lặng
         let mut mine = m.clone();
         mine.mine = true;
-        assert!(!should_play_incoming_sound(&c, &mine, 20_000));
+        assert!(!should_play_incoming_sound(&c, true, &mine, 20_000));
         let mut muted = m.clone();
         muted.muted = true;
-        assert!(!should_play_incoming_sound(&c, &muted, 20_000));
+        assert!(!should_play_incoming_sound(&c, true, &muted, 20_000));
         c.sound = false;
-        assert!(!should_play_incoming_sound(&c, &m, 20_000));
+        assert!(!should_play_incoming_sound(&c, true, &m, 20_000));
         c.sound = true;
-        // #123: đang mở đúng hội thoại nhận tin -> không kêu khi chưa bật notify_when_focused.
+        // #123/#214: đang mở đúng hội thoại nhận tin và cửa sổ đang focus -> không kêu
+        // khi chưa bật notify_when_focused.
         let mut active_msg = m.clone();
         active_msg.active_thread = true;
-        assert!(!should_play_incoming_sound(&c, &active_msg, 30_000));
-        // Bật notify_when_focused -> kêu cả trong hội thoại đang mở.
+        assert!(!should_play_incoming_sound(&c, true, &active_msg, 30_000));
+        // Cửa sổ thu nhỏ / mất focus -> vẫn phát âm báo cho hội thoại đang mở.
+        assert!(should_play_incoming_sound(&c, false, &active_msg, 32_000));
+        // Bật notify_when_focused -> kêu cả khi đang focus hội thoại đang mở.
         c.notify_when_focused = true;
-        assert!(should_play_incoming_sound(&c, &active_msg, 32_000));
+        assert!(should_play_incoming_sound(&c, true, &active_msg, 34_000));
     }
 }
 

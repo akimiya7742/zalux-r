@@ -909,6 +909,16 @@ fn restore_unread_mentions(
     .detach();
 }
 
+/// Chỉ tự động ép `unread = 0` cho hội thoại đang mở trong chu kỳ refresh nền
+/// khi cửa sổ đang focus và app không bị khoá PIN (#214).
+pub(crate) fn should_zero_active_thread_unread(
+    is_active_thread: bool,
+    window_focused: bool,
+    app_locked: bool,
+) -> bool {
+    is_active_thread && window_focused && !app_locked
+}
+
 /// Nạp danh sách hội thoại đầy đủ từ server + SQLite (bảo toàn `presence`, `last_reaction` và
 /// bảo vệ đơn điệu tin WS live mới hơn bản chụp HTTP).
 pub fn load_threads(store: Entity<AppStore>, cx: &mut App) {
@@ -982,6 +992,8 @@ pub async fn load_threads_async(store: Entity<AppStore>, cx: &mut AsyncApp) {
                     let max_ts = s.messages.iter().map(|m| m.ts).max().unwrap_or(0);
                     (s.active.clone(), prev_map, max_ts)
                 };
+                let app_locked = store.read(cx).app_lock.locked();
+                let win_focused = crate::system::tray::window_focused();
 
                 fn strip_me(s: &str) -> &str {
                     let t = s.trim();
@@ -1039,7 +1051,11 @@ pub async fn load_threads_async(store: Entity<AppStore>, cx: &mut AsyncApp) {
                             } else {
                                 prev.last_reaction.clone()
                             };
-                            t.unread = if active.as_deref() == Some(t.id.as_str()) {
+                            t.unread = if should_zero_active_thread_unread(
+                                active.as_deref() == Some(t.id.as_str()),
+                                win_focused,
+                                app_locked,
+                            ) {
                                 0
                             } else {
                                 t.unread.max(prev.unread)
@@ -1052,7 +1068,11 @@ pub async fn load_threads_async(store: Entity<AppStore>, cx: &mut AsyncApp) {
                             {
                                 t.last = prev.last.clone();
                             }
-                            if active.as_deref() == Some(t.id.as_str()) {
+                            if should_zero_active_thread_unread(
+                                active.as_deref() == Some(t.id.as_str()),
+                                win_focused,
+                                app_locked,
+                            ) {
                                 t.unread = 0;
                                 t.last_reaction = None;
                             } else {
@@ -1071,7 +1091,11 @@ pub async fn load_threads_async(store: Entity<AppStore>, cx: &mut AsyncApp) {
                                 api::invalidate_thread_msg_cache(&t.id);
                             }
                         }
-                    } else if active.as_deref() == Some(t.id.as_str()) {
+                    } else if should_zero_active_thread_unread(
+                        active.as_deref() == Some(t.id.as_str()),
+                        win_focused,
+                        app_locked,
+                    ) {
                         t.unread = 0;
                         t.last_reaction = None;
                     }
@@ -9291,5 +9315,23 @@ mod copy_selected_tests {
         assert_eq!(format_copied_msg_line("", "Bạn", "OK"), "Bạn: OK");
         assert_eq!(format_copied_msg_line("21/12/2026 14:05", "", "OK"), "[21/12/2026 14:05] OK");
         assert_eq!(format_copied_msg_line("", "", "OK"), "OK");
+    }
+}
+
+#[cfg(test)]
+mod active_thread_unread_refresh_tests {
+    use super::should_zero_active_thread_unread;
+
+    #[test]
+    fn active_thread_unread_not_zeroed_when_unfocused_or_locked() {
+        // Chỉ ép unread=0 khi hội thoại đang mở, cửa sổ focus và app không khoá PIN.
+        assert!(should_zero_active_thread_unread(true, true, false));
+        assert!(!should_zero_active_thread_unread(true, false, false));
+        assert!(!should_zero_active_thread_unread(true, true, true));
+        assert!(!should_zero_active_thread_unread(true, false, true));
+        assert!(!should_zero_active_thread_unread(false, true, false));
+        assert!(!should_zero_active_thread_unread(false, false, false));
+        assert!(!should_zero_active_thread_unread(false, true, true));
+        assert!(!should_zero_active_thread_unread(false, false, true));
     }
 }

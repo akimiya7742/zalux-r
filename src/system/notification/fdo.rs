@@ -73,7 +73,17 @@ impl Registry {
     }
 
     /// Một lần bấm tiêu thụ notification: trả đích kèm token rồi bỏ theo dõi.
+    /// Action không hợp lệ với `Target` (vd bấm nhầm thân banner cuộc gọi) bị bỏ qua
+    /// và KHÔNG xoá entry để các nút Nghe máy / Từ chối vẫn dùng được.
     pub fn on_action(&mut self, id: u32, action: &str) -> Option<Invoked> {
+        let (target, _) = self.entries.get(&id)?;
+        let valid = match target {
+            Target::Thread(_) => matches!(action, "default" | "open-thread"),
+            Target::Call { .. } => matches!(action, "accept" | "decline"),
+        };
+        if !valid {
+            return None;
+        }
         let (target, activation_token) = self.entries.remove(&id)?;
         self.order.retain(|x| *x != id);
         Some(Invoked {
@@ -96,30 +106,38 @@ fn registry() -> &'static Mutex<Registry> {
 }
 
 /// Kết nối session bus dùng chung; lần đầu gọi sẽ đăng ký stream signal và dựng thread nghe.
+/// Khi stream đóng (mất bus / daemon restart) slot được dọn về `None` để lần sau tự nối lại.
 fn connection() -> Option<zbus::Connection> {
-    static CONN: OnceLock<Option<zbus::Connection>> = OnceLock::new();
-    CONN.get_or_init(|| {
-        let conn = zbus::block_on(zbus::Connection::session())
-            .map_err(|e| debug!("[shell] không mở được session DBus: {e}"))
-            .ok()?;
-        let stream = zbus::block_on(async {
-            let rule = zbus::match_rule::MatchRule::builder()
-                .msg_type(zbus::message::Type::Signal)
-                .interface(IFACE)
-                .path(PATH)
-                .build()?;
-            zbus::MessageStream::for_match_rule(rule, &conn, None).await
-        })
-        .map_err(|e| debug!("[shell] không đăng ký được signal notification: {e}"))
+    static CONN: Mutex<Option<zbus::Connection>> = Mutex::new(None);
+    let mut guard = CONN.lock().ok()?;
+    if let Some(conn) = guard.as_ref() {
+        return Some(conn.clone());
+    }
+    let conn = zbus::block_on(zbus::Connection::session())
+        .map_err(|e| debug!("[shell] không mở được session DBus: {e}"))
         .ok()?;
-        std::thread::Builder::new()
-            .name("zalux-notify-dbus".into())
-            .spawn(move || zbus::block_on(listen(stream)))
-            .map_err(|e| debug!("[shell] không tạo được thread nghe notification: {e}"))
-            .ok()?;
-        Some(conn)
+    let stream = zbus::block_on(async {
+        let rule = zbus::match_rule::MatchRule::builder()
+            .msg_type(zbus::message::Type::Signal)
+            .interface(IFACE)
+            .path(PATH)
+            .build()?;
+        zbus::MessageStream::for_match_rule(rule, &conn, None).await
     })
-    .clone()
+    .map_err(|e| debug!("[shell] không đăng ký được signal notification: {e}"))
+    .ok()?;
+    std::thread::Builder::new()
+        .name("zalux-notify-dbus".into())
+        .spawn(move || {
+            zbus::block_on(listen(stream));
+            if let Ok(mut slot) = CONN.lock() {
+                *slot = None;
+            }
+        })
+        .map_err(|e| debug!("[shell] không tạo được thread nghe notification: {e}"))
+        .ok()?;
+    *guard = Some(conn.clone());
+    Some(conn)
 }
 
 async fn listen(mut stream: zbus::MessageStream) {
@@ -286,6 +304,26 @@ mod tests {
         let got = reg.on_action(5, "open-thread").expect("tracked");
         assert_eq!(got.target, thread("new"));
         assert_eq!(got.activation_token, None);
+    }
+
+    #[test]
+    fn call_unknown_action_keeps_entry_for_accept_or_decline() {
+        let mut reg = Registry::default();
+        let target = Target::Call {
+            call_id: "c1".into(),
+            is_group: false,
+        };
+        reg.track(9, target.clone());
+        assert_eq!(reg.on_action(9, "default"), None);
+        let got = reg.on_action(9, "accept").expect("entry còn nguyên cho nút Nghe máy");
+        assert_eq!(
+            got,
+            Invoked {
+                target,
+                action: "accept".into(),
+                activation_token: None,
+            }
+        );
     }
 
     #[test]

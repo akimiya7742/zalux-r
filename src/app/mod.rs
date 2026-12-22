@@ -152,18 +152,17 @@ fn copy_text_via_native_clipboard(text: &str) -> bool {
 }
 
 pub fn copy_to_clipboard(text: &str) -> bool {
-    // Linux Wayland: clipboard gốc của GPUI trước — đúng giao thức của compositor,
-    // không phụ thuộc `wl-copy` hay XWayland (xem `install_native_clipboard_bridge`).
-    // Linux X11: ưu tiên process độc lập (`xclip`/`xsel`/`wl-copy`) giữ ownership
-    // clipboard vĩnh viễn — arboard drop instance cuối sẽ phá X11 selection server
-    // và chỉ nhờ clipboard manager (GNOME mặc định không có) giữ nội dung, khiến
-    // dán ra ngoài thất bại dù app còn sống. Pattern khớp `copy_image_to_clipboard`.
+    // Linux: ưu tiên process độc lập (`wl-copy`/`xclip`/`xsel`) trước — giữ được clipboard
+    // bền kể cả sau khi thoát app và hoạt động từ background/cửa sổ đóng. Máy không cài
+    // `wl-clipboard` hoặc compositor từ chối `wlr-data-control` thì hàm trả `false` rất
+    // nhanh rồi rơi sang clipboard gốc của GPUI (Wayland `wl_data_device`, xem
+    // `install_native_clipboard_bridge`). Pattern khớp `copy_image_to_clipboard`.
     #[cfg(target_os = "linux")]
     {
-        if copy_text_via_native_clipboard(text) {
+        if copy_text_via_clip_tool(text) {
             return true;
         }
-        if copy_text_via_clip_tool(text) {
+        if copy_text_via_native_clipboard(text) {
             return true;
         }
     }
@@ -426,8 +425,9 @@ fn paste_dir() -> Option<std::path::PathBuf> {
     Some(dir)
 }
 
-/// Ghi ảnh dán ra file mới (tạo độc quyền, quyền 0600 trên Unix) và dọn ảnh dán cũ.
-fn write_paste_file(png: &[u8]) -> Option<std::path::PathBuf> {
+/// Ghi bytes ảnh dán ra file mới với đuôi `ext` (tạo độc quyền, quyền 0600 trên Unix)
+/// và dọn ảnh dán cũ hơn TTL.
+fn write_paste_file_with_ext(bytes: &[u8], ext: &str) -> Option<std::path::PathBuf> {
     use std::io::Write as _;
     let dir = paste_dir()?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
@@ -446,9 +446,9 @@ fn write_paste_file(png: &[u8]) -> Option<std::path::PathBuf> {
     let ts = crate::system::unix_ms();
     for n in 0..16u32 {
         let name = if n == 0 {
-            format!("zalux-paste-{ts}.png")
+            format!("zalux-paste-{ts}.{ext}")
         } else {
-            format!("zalux-paste-{ts}-{n}.png")
+            format!("zalux-paste-{ts}-{n}.{ext}")
         };
         let path = dir.join(name);
         let mut opts = std::fs::OpenOptions::new();
@@ -460,7 +460,7 @@ fn write_paste_file(png: &[u8]) -> Option<std::path::PathBuf> {
         }
         match opts.open(&path) {
             Ok(mut f) => {
-                if f.write_all(png).is_ok() {
+                if f.write_all(bytes).is_ok() {
                     return Some(path);
                 }
                 let _ = std::fs::remove_file(&path);
@@ -473,18 +473,40 @@ fn write_paste_file(png: &[u8]) -> Option<std::path::PathBuf> {
     None
 }
 
-/// Lưu ảnh clipboard do GPUI cung cấp thành tệp PNG dán tạm (luồng nền).
-/// PNG giữ nguyên bytes; định dạng khác được giải mã rồi mã hoá lại PNG.
+/// Ghi ảnh PNG dán ra file tạm (giữ hàm cũ cho các đường đọc clipboard cũ).
+fn write_paste_file(png: &[u8]) -> Option<std::path::PathBuf> {
+    write_paste_file_with_ext(png, "png")
+}
+
+/// Chuẩn bị bytes ảnh clipboard: giữ nguyên PNG hợp lệ và GIF động hợp lệ (không làm mất
+/// animation), còn lại giải mã rồi mã hoá lại thành PNG. Trả `(ext, bytes)`.
+fn prepare_clipboard_image_bytes(
+    format: gpui::ImageFormat,
+    bytes: &[u8],
+) -> Option<(&'static str, std::borrow::Cow<'_, [u8]>)> {
+    if bytes.is_empty() {
+        return None;
+    }
+    if format == gpui::ImageFormat::Png && bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some(("png", std::borrow::Cow::Borrowed(bytes)));
+    }
+    if format == gpui::ImageFormat::Gif
+        && (bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a"))
+    {
+        return Some(("gif", std::borrow::Cow::Borrowed(bytes)));
+    }
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    decoded.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(("png", std::borrow::Cow::Owned(out.into_inner())))
+}
+
+/// Lưu ảnh clipboard do GPUI cung cấp thành tệp dán tạm (luồng nền).
+/// PNG hợp lệ giữ nguyên bytes, GIF hợp lệ ghi `.gif` để giữ animation; định dạng khác
+/// được giải mã rồi mã hoá lại PNG.
 pub fn write_clipboard_image(image: &gpui::Image) -> Option<String> {
-    let png = if image.format == gpui::ImageFormat::Png {
-        std::borrow::Cow::Borrowed(image.bytes.as_slice())
-    } else {
-        let decoded = image::load_from_memory(&image.bytes).ok()?;
-        let mut out = std::io::Cursor::new(Vec::new());
-        decoded.write_to(&mut out, image::ImageFormat::Png).ok()?;
-        std::borrow::Cow::Owned(out.into_inner())
-    };
-    write_paste_file(&png).map(|p| p.to_string_lossy().into_owned())
+    let (ext, bytes) = prepare_clipboard_image_bytes(image.format, &image.bytes)?;
+    write_paste_file_with_ext(&bytes, ext).map(|p| p.to_string_lossy().into_owned())
 }
 
 /// Đọc ảnh hoặc danh sách file từ clipboard (hỗ trợ Wayland `wl-paste` / `arboard`).
@@ -878,4 +900,48 @@ pub fn reveal_in_folder(path: &str) {
 
 pub fn is_openable_local(path: &str) -> bool {
     !path.trim().is_empty() && Path::new(path.trim()).exists()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prepare_clipboard_image_bytes;
+    use gpui::ImageFormat;
+
+    #[test]
+    fn clipboard_image_prepare_keeps_valid_png_and_gif_and_converts_others() {
+        // Bytes rỗng -> None.
+        assert!(prepare_clipboard_image_bytes(ImageFormat::Png, &[]).is_none());
+
+        // PNG hợp lệ: giữ nguyên bytes, đuôi png.
+        let png = b"\x89PNG\r\n\x1a\nfake-but-kept";
+        let (ext, bytes) =
+            prepare_clipboard_image_bytes(ImageFormat::Png, png).expect("valid png magic");
+        assert_eq!(ext, "png");
+        assert_eq!(bytes.as_ref(), png.as_slice());
+
+        // PNG hỏng / sai magic header -> None.
+        assert!(prepare_clipboard_image_bytes(ImageFormat::Png, b"not a png at all").is_none());
+
+        // GIF hợp lệ: giữ nguyên bytes, đuôi gif (không làm mất ảnh động).
+        let gif = b"GIF89a-rest-of-animated-gif";
+        let (ext, bytes) =
+            prepare_clipboard_image_bytes(ImageFormat::Gif, gif).expect("valid gif");
+        assert_eq!(ext, "gif");
+        assert_eq!(bytes.as_ref(), gif.as_slice());
+
+        // JPEG hợp lệ -> giải mã và chuyển thành PNG.
+        let mut rgb = image::RgbImage::new(2, 2);
+        rgb.put_pixel(0, 0, image::Rgb([255, 0, 0]));
+        rgb.put_pixel(1, 0, image::Rgb([0, 255, 0]));
+        rgb.put_pixel(0, 1, image::Rgb([0, 0, 255]));
+        rgb.put_pixel(1, 1, image::Rgb([255, 255, 255]));
+        let mut jpeg = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgb8(rgb)
+            .write_to(&mut jpeg, image::ImageFormat::Jpeg)
+            .expect("encode jpeg");
+        let (ext, bytes) = prepare_clipboard_image_bytes(ImageFormat::Jpeg, jpeg.get_ref())
+            .expect("valid jpeg");
+        assert_eq!(ext, "png");
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
 }

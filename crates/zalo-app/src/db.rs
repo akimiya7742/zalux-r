@@ -1437,6 +1437,34 @@ fn update_message_reactions_by_ids(
     ok
 }
 
+/// Khớp token `@<token_no_at>` đứng độc lập (không dính chữ/số trước `@` hoặc sau token),
+/// không phân biệt hoa thường — tránh nhận nhầm `"mail@all.com"` là `@all`.
+fn has_standalone_at_token(haystack: &str, token_no_at: &str) -> bool {
+    if token_no_at.is_empty() {
+        return false;
+    }
+    let hay = haystack.to_lowercase();
+    let needle = format!("@{}", token_no_at.to_lowercase());
+    let mut from = 0usize;
+    while let Some(pos) = hay[from..].find(&needle) {
+        let start = from + pos;
+        let end = start + needle.len();
+        let before_ok = hay[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        let after_ok = hay[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric() && c != '_');
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+    }
+    false
+}
+
 fn content_mentions_uid(content: &str, uid: &str) -> bool {
     if content.is_empty() || (!content.contains("uid") && !content.contains("mentions")) {
         return false;
@@ -4731,7 +4759,8 @@ fn merge_call_content(old: &str, new: &str) -> String {
                     let tl = text.to_lowercase();
                     let tf = fold_vi_diacritics(&tl);
                     // Không so `@<tên mình>`: người khác trùng tên sẽ bị nhận nhầm; nhắc tên thật đi qua `mentions[].uid`.
-                    let by_text = tl.contains("@all") || tf.contains("@tat ca");
+                    let by_text = has_standalone_at_token(&tl, "all")
+                        || has_standalone_at_token(&tf, "tat ca");
                     let by_content = content_mentions_uid(&content, uid);
                     by_text || by_content
                 }
@@ -7435,6 +7464,8 @@ fn merge_call_content(old: &str, new: &str) -> String {
         threads: &[(String, i64, i64, i64)],
         own_uid: &str,
     ) -> Vec<String> {
+        // Chặn trên số tin quét mỗi nhóm để không quét hàng chục nghìn tin trên nhóm đông.
+        const MAX_MENTION_SCAN: i64 = 500;
         self.with_bg_read(|conn| {
             // Window over the same rows the unread count covers; visibility only gates matching.
             let Ok(mut stmt) = conn.prepare_cached(
@@ -7464,8 +7495,11 @@ fn merge_call_content(old: &str, new: &str) -> String {
                     }
                     let seen: i64 = seen_stmt.query_row([tid], |r| r.get(0)).unwrap_or(0);
                     let since = seen.max(*read_ts);
-                    // SQLite: LIMIT âm = không giới hạn.
-                    let limit = if since > 0 { -1 } else { *unread };
+                    let limit = if since > 0 {
+                        MAX_MENTION_SCAN
+                    } else {
+                        (*unread).min(MAX_MENTION_SCAN)
+                    };
                     // Cap at the ts captured with `unread` so later arrivals cannot shift the window.
                     let upto = if *upto_ts > 0 { *upto_ts } else { i64::MAX };
                     stmt.query_map(rusqlite::params![tid, since, limit, upto], |r| r.get::<_, String>(0))
@@ -7589,8 +7623,8 @@ fn merge_call_content(old: &str, new: &str) -> String {
                         let low = text.to_lowercase();
                         let folded = fold_vi_diacritics(&low);
                         // Chỉ theo uid (không so tên): người khác trùng tên không được tính là nhắc mình.
-                        let mentioned = low.contains("@all")
-                            || folded.contains("@tat ca")
+                        let mentioned = has_standalone_at_token(&low, "all")
+                            || has_standalone_at_token(&folded, "tat ca")
                             || content_mentions_uid(&content, &my_uid);
                         if mentioned {
                             let key = format!("mention:{tid}:{ts}");
@@ -10585,6 +10619,71 @@ mod tests {
         assert_eq!(q(&[("g_seen", 1)]), vec!["g_seen".to_string()]);
         set_seen(1500);
         assert!(q(&[("g_seen", 5)]).is_empty(), "nhắc tên trước mốc đọc đã được đọc");
+    }
+
+    #[test]
+    fn has_standalone_at_token_rejects_email_and_matches_words() {
+        assert!(!has_standalone_at_token("mail@all.com", "all"));
+        assert!(has_standalone_at_token("@All họp", "all"));
+        assert!(has_standalone_at_token("chào @tat ca!", "tat ca"));
+        assert!(!has_standalone_at_token("x@all", "all"));
+        assert!(!has_standalone_at_token("@all1", "all"));
+        assert!(!has_standalone_at_token("@all_", "all"));
+        assert!(has_standalone_at_token("@all, nhé", "all"));
+    }
+
+    #[test]
+    fn threads_with_unread_mention_caps_scan_at_500_even_with_since() {
+        let dir = TempDir::new("unread-mention-cap");
+        let db = Db::open(&dir.0).expect("open db");
+        let tag_me = r#"{"mentions":[{"uid":"999","pos":0,"len":5}]}"#;
+        // g_old: mention ts=10 + 500 tin thường ts=11..=510 -> nằm ngoài cửa sổ 500 mới nhất.
+        db.cache_message("g_old", "peer", "An", "@Tuấn cũ", 10, Some("old0"), None, "webchat", tag_me);
+        for i in 1..=500i64 {
+            db.cache_message(
+                "g_old",
+                "peer",
+                "An",
+                "tin thường",
+                10 + i,
+                Some(&format!("old{i}")),
+                None,
+                "webchat",
+                "",
+            );
+        }
+        // g_new: mention ts=100 + 50 tin thường ts=101..=150 -> vẫn trong cửa sổ 500.
+        db.cache_message("g_new", "peer", "Bình", "@Tuấn mới", 100, Some("new0"), None, "webchat", tag_me);
+        for i in 1..=50i64 {
+            db.cache_message(
+                "g_new",
+                "peer",
+                "Bình",
+                "tin thường",
+                100 + i,
+                Some(&format!("new{i}")),
+                None,
+                "webchat",
+                "",
+            );
+        }
+        for tid in ["g_old", "g_new"] {
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO conversations (id, updated_at, last_seen_ts) VALUES (?1, 0, 1)
+                     ON CONFLICT(id) DO UPDATE SET last_seen_ts = 1",
+                    [tid],
+                )
+                .unwrap();
+        }
+        let v = vec![
+            ("g_old".to_string(), 501i64, 0i64, 0i64),
+            ("g_new".to_string(), 51i64, 0i64, 0i64),
+        ];
+        let mut hits = db.threads_with_unread_mention(&v, "999");
+        hits.sort();
+        assert_eq!(hits, vec!["g_new".to_string()]);
     }
 
     #[test]

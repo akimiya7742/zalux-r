@@ -789,7 +789,7 @@ pub async fn hydrate_threads_local_instant_async(store: Entity<AppStore>, cx: &m
         first
     });
     // Badge nhắc tên từ cache cục bộ hiện ngay, kể cả khi lần tải từ server sau đó thất bại.
-    restore_unread_mentions(store.clone(), sess_gen, cx);
+    restore_unread_mentions(store.clone(), sess_gen, false, cx);
     if let Some(fid) = first_id {
         cx.update(|cx| {
             let s = store.read(cx);
@@ -802,8 +802,13 @@ pub async fn hydrate_threads_local_instant_async(store: Entity<AppStore>, cx: &m
 
 /// Khôi phục `unread_mentions` (chỉ nằm trên RAM) từ `mentions[].uid` lưu trong SQLite cho các nhóm
 /// còn tin chưa đọc, để badge nhắc tên vẫn hiện sau khi khởi động lại.
-fn restore_unread_mentions(store: Entity<AppStore>, sess_gen: u64, cx: &mut AsyncApp) {
-    let (uid, targets, gens) = cx.update(|cx| {
+fn restore_unread_mentions(
+    store: Entity<AppStore>,
+    sess_gen: u64,
+    from_server: bool,
+    cx: &mut AsyncApp,
+) {
+    let (uid, targets, gens, recheck_ids) = cx.update(|cx| {
         let s = store.read(cx);
         let uid = if !s.me.uid.is_empty() {
             s.me.uid.clone()
@@ -814,10 +819,15 @@ fn restore_unread_mentions(store: Entity<AppStore>, sess_gen: u64, cx: &mut Asyn
             .threads
             .iter()
             .filter(|t| {
-                t.group
-                    && t.unread > 0
-                    && !s.unread_mentions.contains(&t.id)
-                    && s.active.as_deref() != Some(t.id.as_str())
+                if !t.group || t.unread <= 0 || s.active.as_deref() == Some(t.id.as_str()) {
+                    return false;
+                }
+                if !s.unread_mentions.contains(&t.id) {
+                    return true;
+                }
+                from_server
+                    && s.mention_restored_from_cache.contains(&t.id)
+                    && t.read_ts > 0
             })
             .map(|t| (t.id.clone(), t.unread, t.read_ts, t.last_ts))
             .collect();
@@ -826,27 +836,53 @@ fn restore_unread_mentions(store: Entity<AppStore>, sess_gen: u64, cx: &mut Asyn
             .iter()
             .map(|(tid, ..)| (tid.clone(), s.mention_read_gen.get(tid).copied().unwrap_or(0)))
             .collect();
-        (uid, targets, gens)
+        // Pass 2: các nhóm có badge chỉ dựng từ cache cục bộ cần thẩm định lại khi có `read_ts`
+        // thật từ server (tránh giữ badge ma đã đọc ở thiết bị khác).
+        let recheck_ids: HashSet<String> = if from_server {
+            targets
+                .iter()
+                .filter(|(tid, ..)| s.mention_restored_from_cache.contains(tid))
+                .map(|(tid, ..)| tid.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        (uid, targets, gens, recheck_ids)
     });
     if targets.is_empty() {
         return;
     }
     cx.spawn(async move |cx: &mut AsyncApp| {
         let Ok(Ok(hits)) = spawn_bg(async move {
-            tokio::task::spawn_blocking(move || api::threads_with_unread_mention(&targets, &uid)).await
+            tokio::task::spawn_blocking(move || api::threads_with_unread_mention(&targets, &uid))
+                .await
         })
         .await
         else {
             return;
         };
-        if hits.is_empty() {
+        if hits.is_empty() && recheck_ids.is_empty() {
             return;
         }
         store.update(cx, |s, cx| {
             if !s.logged_in || s.session_gen != sess_gen {
                 return;
             }
+            let hits: HashSet<String> = hits.into_iter().collect();
             let mut changed = false;
+            // Pass 2: nhóm dựng từ cache nhưng server không còn mention trong cửa sổ -> gỡ badge.
+            for tid in &recheck_ids {
+                let gen_unchanged = s.mention_read_gen.get(tid).copied().unwrap_or(0)
+                    == gens.get(tid).copied().unwrap_or(0);
+                if gen_unchanged && !hits.contains(tid) {
+                    if s.unread_mentions.remove(tid) {
+                        changed = true;
+                    }
+                    if s.mention_restored_from_cache.remove(tid) {
+                        changed = true;
+                    }
+                }
+            }
             for tid in hits {
                 // Hội thoại đã được đọc trong lúc truy vấn chạy nền (thế hệ đổi) thì bỏ kết quả,
                 // kể cả khi một tin thường mới đến làm `unread > 0` trở lại.
@@ -855,8 +891,14 @@ fn restore_unread_mentions(store: Entity<AppStore>, sess_gen: u64, cx: &mut Asyn
                 let still_unread = gen_unchanged
                     && s.active.as_deref() != Some(tid.as_str())
                     && s.threads.iter().any(|t| t.id == tid && t.unread > 0);
-                if still_unread && s.unread_mentions.insert(tid) {
+                if from_server && gen_unchanged && s.mention_restored_from_cache.remove(&tid) {
                     changed = true;
+                }
+                if still_unread && s.unread_mentions.insert(tid.clone()) {
+                    changed = true;
+                }
+                if !from_server && still_unread {
+                    s.mention_restored_from_cache.insert(tid);
                 }
             }
             if changed {
@@ -1087,11 +1129,19 @@ pub async fn load_threads_async(store: Entity<AppStore>, cx: &mut AsyncApp) {
                         || s.conv_labels != labels
                         || should_clear_active;
                     s.loading_threads = false;
-                    if changed {
-                        s.conv_labels = labels;
-                        s.threads = list;
-                        if should_clear_active {
-                            s.active = None;
+                    // Nhóm vừa về `unread == 0` (đã đọc ở nơi khác) thì gỡ badge nhắc tên kẹt lại.
+                    let mut mention_changed = false;
+                    for t in list.iter().filter(|t| t.unread <= 0) {
+                        mention_changed |= s.unread_mentions.remove(&t.id);
+                        mention_changed |= s.mention_restored_from_cache.remove(&t.id);
+                    }
+                    if changed || mention_changed {
+                        if changed {
+                            s.conv_labels = labels;
+                            s.threads = list;
+                            if should_clear_active {
+                                s.active = None;
+                            }
                         }
                         s.sync_unread_badge();
                         cx.notify();
@@ -1139,7 +1189,7 @@ pub async fn load_threads_async(store: Entity<AppStore>, cx: &mut AsyncApp) {
                 .detach();
             }
 
-            restore_unread_mentions(store.clone(), sess_gen, cx);
+            restore_unread_mentions(store.clone(), sess_gen, true, cx);
 
             if let Some(first_id) = first_to_open {
                 cx.update(|cx| {
@@ -3883,15 +3933,15 @@ pub fn send_quick_like(store: Entity<AppStore>, cx: &mut App) {
 
 /// Đọc ảnh hoặc danh sách tệp từ clipboard và đưa vào thanh đính kèm preview.
 pub fn paste_clipboard_media(store: Entity<AppStore>, explicit: bool, cx: &mut App) {
-    let target_tid = {
+    let (sess_gen, target_tid) = {
         let s = store.read(cx);
-        if s.is_active_group_send_locked() {
+        if !s.logged_in || s.is_active_group_send_locked() {
             return;
         }
         let Some(tid) = s.active.clone() else {
             return;
         };
-        tid
+        (s.session_gen, tid)
     };
     cx.spawn(async move |cx: &mut AsyncApp| {
         let res = spawn_bg(async move {
@@ -3903,27 +3953,35 @@ pub fn paste_clipboard_media(store: Entity<AppStore>, explicit: bool, cx: &mut A
         .await
         .ok()
         .flatten();
-        match res {
-            Some(paths) if !paths.is_empty() => {
-                cx.update(|cx| {
-                    if store.read(cx).active.as_deref() == Some(target_tid.as_str()) {
-                        queue_pending_files(store, paths, cx);
-                    }
-                });
+        cx.update(|cx| {
+            let valid = {
+                let s = store.read(cx);
+                s.logged_in
+                    && s.session_gen == sess_gen
+                    && !s.is_active_group_send_locked()
+                    && s.active.as_deref() == Some(target_tid.as_str())
+            };
+            if !valid {
+                return;
             }
-            _ => {
-                if explicit {
-                    store.update(cx, |s, cx| {
-                        let msg = i18n::t(
-                            s.lang(),
-                            "Clipboard hiện không có ảnh hoặc tệp để dán",
-                            "Clipboard has no image or file to paste",
-                        );
-                        s.show_toast(msg, false, cx);
-                    });
+            match res {
+                Some(paths) if !paths.is_empty() => {
+                    queue_pending_files(store, paths, cx);
+                }
+                _ => {
+                    if explicit {
+                        store.update(cx, |s, cx| {
+                            let msg = i18n::t(
+                                s.lang(),
+                                "Clipboard hiện không có ảnh hoặc tệp để dán",
+                                "Clipboard has no image or file to paste",
+                            );
+                            s.show_toast(msg, false, cx);
+                        });
+                    }
                 }
             }
-        }
+        });
     })
     .detach();
 }
@@ -3935,15 +3993,15 @@ pub fn paste_clipboard_media(store: Entity<AppStore>, explicit: bool, cx: &mut A
 /// XWayland (đường `arboard`). Ghi ra PNG tạm trên luồng nền rồi xếp vào hàng chờ gửi;
 /// ảnh không giải mã được thì rơi về `paste_clipboard_media`.
 pub fn paste_clipboard_image(store: Entity<AppStore>, image: gpui::Image, cx: &mut App) {
-    let target_tid = {
+    let (sess_gen, target_tid) = {
         let s = store.read(cx);
-        if s.is_active_group_send_locked() {
+        if !s.logged_in || s.is_active_group_send_locked() {
             return;
         }
         let Some(tid) = s.active.clone() else {
             return;
         };
-        tid
+        (s.session_gen, tid)
     };
     cx.spawn(async move |cx: &mut AsyncApp| {
         let saved = spawn_bg(async move {
@@ -3955,13 +4013,21 @@ pub fn paste_clipboard_image(store: Entity<AppStore>, image: gpui::Image, cx: &m
         .await
         .ok()
         .flatten();
-        cx.update(|cx| match saved {
-            Some(path) => {
-                if store.read(cx).active.as_deref() == Some(target_tid.as_str()) {
-                    queue_pending_files(store, vec![path], cx);
-                }
+        cx.update(|cx| {
+            let valid = {
+                let s = store.read(cx);
+                s.logged_in
+                    && s.session_gen == sess_gen
+                    && !s.is_active_group_send_locked()
+                    && s.active.as_deref() == Some(target_tid.as_str())
+            };
+            if !valid {
+                return;
             }
-            None => paste_clipboard_media(store, false, cx),
+            match saved {
+                Some(path) => queue_pending_files(store, vec![path], cx),
+                None => paste_clipboard_media(store, false, cx),
+            }
         });
     })
     .detach();

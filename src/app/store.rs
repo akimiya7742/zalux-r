@@ -300,6 +300,9 @@ pub struct AppStore {
     pub notifs_state_loaded: bool,
     /// Các `thread_id` đang có tin chưa đọc nhắc tên mình (`@Tên` hoặc `@All`).
     pub unread_mentions: HashSet<String>,
+    /// Các `thread_id` có badge nhắc tên được dựng tạm từ cache cục bộ (Pass 1, chưa có
+    /// `read_ts` thật từ server) — Pass 2 sẽ thẩm định lại khi server trả `read_ts > 0`.
+    pub mention_restored_from_cache: HashSet<String>,
     /// Thế hệ "đã đọc nhắc tên" theo `thread_id`, tăng mỗi lần xoá badge; kết quả khôi phục
     /// chạy nền chụp giá trị này và bị loại nếu nó đổi (tránh gắn lại nhắc tên vừa đọc).
     pub mention_read_gen: HashMap<String, u64>,
@@ -584,6 +587,7 @@ impl AppStore {
             notifs_read_ids: HashSet::new(),
             notifs_state_loaded: false,
             unread_mentions: HashSet::new(),
+            mention_restored_from_cache: HashSet::new(),
             mention_read_gen: HashMap::new(),
             saved_files: HashMap::new(),
             downloading_files: HashSet::new(),
@@ -1177,6 +1181,8 @@ impl AppStore {
         self.notifs_read_ids.clear();
         self.notifs_state_loaded = false;
         self.unread_mentions.clear();
+        self.mention_read_gen.clear();
+        self.mention_restored_from_cache.clear();
         self.hidden_msgs_cache.clear();
         self.recalled_msgs.clear();
         self.recalled_total = 0;
@@ -1699,6 +1705,7 @@ impl AppStore {
     /// Xoá badge nhắc tên của `tid` và tăng thế hệ đọc của nó (trả về `true` nếu badge đã tồn tại).
     pub fn clear_unread_mention(&mut self, tid: &str) -> bool {
         *self.mention_read_gen.entry(tid.to_string()).or_default() += 1;
+        self.mention_restored_from_cache.remove(tid);
         self.unread_mentions.remove(tid)
     }
 

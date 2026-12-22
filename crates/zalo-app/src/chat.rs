@@ -8481,21 +8481,29 @@ fn build_forward_payload(msg_type: &str, message: &Value) -> (&'static str, i64,
             .and_then(|x| x.as_i64().or_else(|| x.as_str()?.parse().ok()))
             .unwrap_or(0)
     };
+    let val_string = |v: &Value| -> Option<String> {
+        match v {
+            Value::String(s) => {
+                let t = s.trim();
+                (!t.is_empty()).then(|| t.to_string())
+            }
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        }
+    };
     let pstr = |k: &str| -> String {
         params
             .get(k)
             .or_else(|| message.get(k))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .trim()
-            .to_string()
+            .and_then(|v| val_string(v))
+            .unwrap_or_default()
     };
     let action = sfield(&["action"]).to_ascii_lowercase();
     if matches!(action.as_str(), "recommened.user" | "recommend.user")
         || matches!(kind.as_str(), "chat.contact" | "chat.vcard")
     {
         let desc: Value = serde_json::from_str(&sfield(&["description"])).unwrap_or(Value::Null);
-        let dstr = |k: &str| desc.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        let dstr = |k: &str| desc.get(k).and_then(|v| val_string(v)).unwrap_or_default();
         let pick = |a: String, b: String| if a.is_empty() || a == "0" { b } else { a };
         let qr = pick(dstr("qrCodeUrl"), pstr("qrCodeUrl"));
         let raw_uid = match message.get("params") {
@@ -8938,16 +8946,19 @@ pub(crate) fn merge_thread_sources(
             .get(&id)
             .map(|(_, _, c)| *c)
             .unwrap_or(0);
+        let wm_id = watermarks.get(&id).map(String::as_str);
+        let wm_ts = wm_id.and_then(|w| db.msg_ts_by_id(&id, w));
         let n = resolve_unread(
             reg.get(id.as_str()).copied(),
             hint,
             unread.contains(&id),
-            watermarks.get(&id).map(String::as_str),
+            wm_id,
+            wm_ts,
             db,
             &id,
         );
         t["unread"] = json!(n);
-        t["readTs"] = json!(watermark_ts(watermarks, db, &id));
+        t["readTs"] = json!(wm_ts.unwrap_or(0));
         computed.insert(id, n);
     }
     persist_unread(db, &computed, &reg);
@@ -9052,11 +9063,14 @@ pub(crate) fn merge_thread_sources(
         let hidden = r.map(|x| x.hidden).unwrap_or(false);
         // Cùng công thức với dòng API phía trên — không đếm kép giữa
         // server/registry/cache; kết quả ghi ngược registry.
+        let wm_id = watermarks.get(id).map(String::as_str);
+        let wm_ts = wm_id.and_then(|w| db.msg_ts_by_id(id, w));
         let unread_n = resolve_unread(
             r.copied(),
             count,
             unread.contains(id),
-            watermarks.get(id).map(String::as_str),
+            wm_id,
+            wm_ts,
             db,
             id,
         );
@@ -9072,7 +9086,7 @@ pub(crate) fn merge_thread_sources(
             "last": preview,
             "lastTs": ts,
             "unread": unread_n,
-            "readTs": watermark_ts(watermarks, db, id),
+            "readTs": wm_ts.unwrap_or(0),
             "avatar": r.map(|x| x.avatar.clone()).unwrap_or_default(),
             "memberAvatars": member_avatars,
             "group": group,
@@ -9987,23 +10001,12 @@ pub(crate) async fn enrich_missing_user_names(core: &AppCore, out: &mut [Value])
 /// 4. Không mốc, chưa từng đọc ở máy này: bộ đếm registry.
 /// Gợi ý server `paramsExt.countUnread` > 0 nâng số đếm lên giá trị của nó
 /// (MAX, không cộng — tránh đếm kép giữa registry/server/cache).
-/// Cached ts of the server read marker (`clearUnreads[].lastMsgId`); 0 if absent or not cached.
-fn watermark_ts(
-    watermarks: &std::collections::HashMap<String, String>,
-    db: &crate::db::Db,
-    id: &str,
-) -> i64 {
-    watermarks
-        .get(id)
-        .and_then(|w| db.msg_ts_by_id(id, w))
-        .unwrap_or(0)
-}
-
 fn resolve_unread(
     r: Option<&crate::db::ConversationRow>,
     hint: i64,
     in_unread_set: bool,
     watermark: Option<&str>,
+    watermark_ts: Option<i64>,
     db: &crate::db::Db,
     id: &str,
 ) -> i64 {
@@ -10033,7 +10036,7 @@ fn resolve_unread(
         n = 0;
     } else if let Some(w) = watermark {
         let local_seen_ts = reg_row.map(|r| r.last_seen_ts).unwrap_or(0);
-        n = match db.msg_ts_by_id(id, w) {
+        n = match watermark_ts {
             Some(ts_w) => db.count_unread_after(id, ts_w.max(local_seen_ts)),
             None => {
                 let last_id = reg_row
@@ -13307,7 +13310,7 @@ mod live_debug_tests {
 #[cfg(test)]
 mod send_card_tests {
     use super::{build_contact_card_msg_info, build_forward_payload, extract_card_qr_url};
-    use serde_json::{Value, json};
+    use serde_json::json;
 
     #[test]
     fn extracts_card_qr_url_from_every_known_response_shape() {
@@ -13382,5 +13385,28 @@ mod send_card_tests {
         let link = json!({"href": "https://a.b", "title": "x"});
         let (_, single, _) = build_forward_payload("chat.link", &link);
         assert_eq!(single, 10);
+
+        // `uid` trong `description` dạng JSON number vẫn tách ra đúng uid.
+        let mut num_desc = card.clone();
+        num_desc["params"] = json!("0");
+        num_desc["description"] = json!(
+            "{\"uid\":810680440,\"qrCodeUrl\":\"https://qr-talk.zdn.vn/1/810680440/x.jpg\"}"
+        );
+        let (_, single, info) = build_forward_payload("chat.recommended", &num_desc);
+        assert_eq!(single, 6);
+        assert_eq!(info["contactUid"], "810680440");
+
+        // `params` dạng object với `uid` là number cũng đọc được.
+        let obj_params = json!({
+            "action": "recommened.user",
+            "title": "Linh",
+            "params": {
+                "uid": 810680440,
+                "qrCodeUrl": "https://qr-talk.zdn.vn/1/810680440/x.jpg"
+            }
+        });
+        let (_, single, info) = build_forward_payload("chat.recommended", &obj_params);
+        assert_eq!(single, 6);
+        assert_eq!(info["contactUid"], "810680440");
     }
 }

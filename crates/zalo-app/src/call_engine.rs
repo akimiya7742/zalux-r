@@ -351,14 +351,13 @@ pub fn call_engine_redact(v: &mut Value) {
                 call_engine_redact(x);
             }
         }
-        Value::String(s) => {
-            if s.trim_start().starts_with('{') || s.trim_start().starts_with('[') {
+        Value::String(s)
+            if (s.trim_start().starts_with('{') || s.trim_start().starts_with('[')) => {
                 if let Ok(mut p) = serde_json::from_str::<Value>(s) {
                     call_engine_redact(&mut p);
                     *s = p.to_string();
                 }
             }
-        }
         _ => {}
     }
 }
@@ -1670,9 +1669,12 @@ pub fn preferred_audio_devices(data_dir: &std::path::Path) -> (String, String) {
     (mic, spk)
 }
 
+/// Danh sách `(inputs, outputs)` dạng `(id, label)` của thiết bị âm thanh hệ thống.
+pub type AudioDeviceLists = (Vec<(String, String)>, Vec<(String, String)>);
+
 /// Liệt kê micro & loa thật (lọc thiết bị ảo `.monitor` / `echo-cancel` qua `pactl`,
 /// fallback `zalo_media::audio::list_devices()`). Trả `(inputs, outputs)` dạng `(id, label)`.
-pub fn list_audio_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
+pub fn list_audio_devices() -> AudioDeviceLists {
     #[cfg(target_os = "linux")]
     fn parse_pactl(kind: &str) -> Vec<(String, String)> {
         let Ok(out) = std::process::Command::new("pactl")
@@ -1934,6 +1936,7 @@ fn find_str_deep_val(root: &Value, keys: &[&str]) -> String {
 // Luồng gọi đi
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 async fn run(
     core: Arc<AppCore>,
     snap: SessionSnapshot,
@@ -2023,7 +2026,12 @@ async fn run(
     // Pre-offer handshake chạy trên spawn_blocking để không chặn nút Cúp máy.
     let addrs_bg = addrs.clone();
     let sess_bg = session.clone();
-    let prep_task = tokio::task::spawn_blocking(move || -> Result<(RelayClient, Result<zalo_core::call::zrtc::RelayHandshake, String>, Option<std::net::SocketAddr>), String> {
+    type PrepRelayResult = (
+        RelayClient,
+        Result<zalo_core::call::zrtc::RelayHandshake, String>,
+        Option<std::net::SocketAddr>,
+    );
+    let prep_task = tokio::task::spawn_blocking(move || -> Result<PrepRelayResult, String> {
         let mut relay = RelayClient::bind().map_err(|e| e.to_string())?;
         let primary_mode = if video { 2 } else { 1 };
         let init = InitParams {
@@ -2661,7 +2669,7 @@ async fn run_callee(
         format!(
             "callee answer sent sess={} code={code} resp={}",
             short_key(&session),
-            &resp.to_string().chars().take(200).collect::<String>()
+            resp.to_string().chars().take(200).collect::<String>()
         ),
     );
     if code != 0 {
@@ -2796,6 +2804,34 @@ async fn media_loop(
     // Mở audio TRƯỚC khi spawn thread: ưu tiên thiết bị đã lưu / mặc định hệ thống PipeWire,
     // tự fallback về `"default"` nếu thiết bị cũ bị rút ra.
     let (mic_dev, spk_dev) = preferred_audio_devices(&core.data_dir);
+    let mut _mic_lease = match crate::media_lock::acquire_for_current_profile(
+        crate::media_lock::MediaDeviceKind::Microphone,
+        &mic_dev,
+        false,
+    ) {
+        Ok(lease) => lease,
+        Err(busy) => {
+            log(
+                &core,
+                format!(
+                    "mic {mic_dev} đang được dùng ở hồ sơ '{}' (vẫn thử mở luồng chia sẻ OS)",
+                    busy.holder_name()
+                ),
+            );
+            core.emit(
+                "media-device-busy",
+                json!({
+                    "kind": "microphone",
+                    "device": mic_dev,
+                    "holder_profile_id": busy.holder_profile_id(),
+                    "holder_name": busy.holder_name(),
+                    "call_id": call_id,
+                    "is_group": false,
+                }),
+            );
+            None
+        }
+    };
     let mut audio = match AudioEngine::start(&mic_dev, &spk_dev) {
         Ok(a) => {
             log(&core, format!("audio started mic={mic_dev} spk={spk_dev}"));
@@ -2864,14 +2900,13 @@ async fn media_loop(
                 if is_vid && ticks % 2 == 0 {
                     transport.send_video_rtcp();
                 }
-                if is_vid && ticks % 25 == 0 && peer_vid_flag.load(Ordering::Relaxed) {
-                    if transport
+                if is_vid && ticks % 25 == 0 && peer_vid_flag.load(Ordering::Relaxed)
+                    && transport
                         .rx_video_idle_for()
                         .is_some_and(|idle| idle >= Duration::from_millis(2500))
                     {
                         transport.send_pli();
                     }
-                }
                 if ticks % 10 == 0 {
                     if has_relay {
                         let rx_sec = transport.take_rx_audio_second();
@@ -3308,6 +3343,14 @@ async fn media_loop(
                     }
                     Some(Cmd::SetDevice { input, output }) => {
                         if let Some(inp) = input {
+                            _mic_lease = None;
+                            if let Ok(lease) = crate::media_lock::acquire_for_current_profile(
+                                crate::media_lock::MediaDeviceKind::Microphone,
+                                &inp,
+                                false,
+                            ) {
+                                _mic_lease = lease;
+                            }
                             audio.set_input_device(&inp);
                         }
                         if let Some(outp) = output {

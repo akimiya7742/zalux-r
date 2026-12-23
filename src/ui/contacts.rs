@@ -1524,6 +1524,7 @@ impl ContactsPaneView {
         card.into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_friend_more_popup(
         &self,
         f: &api::FriendItem,
@@ -1767,12 +1768,13 @@ impl ContactsPaneView {
                 .child(label)
         };
 
+        type ClickCb = Box<dyn Fn(&mut Window, &mut App) + 'static>;
         let card_btn = |id: ElementId,
                         ico: IconKind,
                         label: &'static str,
                         primary: bool,
                         pal: Palette,
-                        on_click: Box<dyn Fn(&mut Window, &mut App) + 'static>|
+                        on_click: ClickCb|
          -> AnyElement {
             let (bg, hover_bg, fg, border) = if primary {
                 (pal.accent, pal.accent2, pal.accent_ink, pal.accent)

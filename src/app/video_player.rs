@@ -466,8 +466,10 @@ pub fn probe_video(path: &Path) -> VideoProbe {
         return VideoProbe::default();
     };
 
-    let mut probe = VideoProbe::default();
-    probe.has_audio = false;
+    let mut probe = VideoProbe {
+        has_audio: false,
+        ..Default::default()
+    };
 
     if let Some(dur) = v
         .pointer("/format/duration")
@@ -853,7 +855,7 @@ fn run_audio_decode_loop(
                     continue;
                 }
                 if let Ok(mut q) = ring.lock() {
-                    for chunk in raw[..usable].chunks_exact(4) {
+                    for chunk in raw[..usable].as_chunks::<4>().0 {
                         q.push_back(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
                     }
                 }

@@ -60,8 +60,8 @@ enum Drag {
     DrawShape { start_img: (f32, f32) },
     /// Đang vẽ Pen/Highlighter tự do.
     DrawFree,
-    BubbleDrag { id: u64, start_img: (f32, f32), start_log: (f32, f32) },
-    NumberDrag { id: u64, start_img: (f32, f32), start_log: (f32, f32) },
+    Bubble { id: u64, start_img: (f32, f32), start_log: (f32, f32) },
+    Number { id: u64, start_img: (f32, f32), start_log: (f32, f32) },
 }
 
 /// View cửa sổ editor chụp màn hình.
@@ -1059,7 +1059,7 @@ impl ScreenshotEditorView {
                         text: String::new(),
                         style: self.state.bubble_style,
                     });
-                    self.drag = Some(Drag::BubbleDrag {
+                    self.drag = Some(Drag::Bubble {
                         id,
                         start_img: (ix, iy),
                         start_log: lp,
@@ -1070,7 +1070,7 @@ impl ScreenshotEditorView {
             DrawTool::StepNumber => {
                 self.state.selected_ann_id = None;
                 let id = self.state.add_step_number(ix, iy, None);
-                self.drag = Some(Drag::NumberDrag {
+                self.drag = Some(Drag::Number {
                     id,
                     start_img: (ix, iy),
                     start_log: lp,
@@ -1170,7 +1170,7 @@ impl ScreenshotEditorView {
                     }
                 }
             }
-            Drag::BubbleDrag { id, start_img, start_log } => {
+            Drag::Bubble { id, start_img, start_log } => {
                 let dist_log = (lp.0 - start_log.0).hypot(lp.1 - start_log.1);
                 if dist_log > 16.0 {
                     let (img_w, img_h) = (self.state.img_w, self.state.img_h);
@@ -1201,7 +1201,7 @@ impl ScreenshotEditorView {
                     }
                 }
             }
-            Drag::NumberDrag { id, start_log, .. } => {
+            Drag::Number { id, start_log, .. } => {
                 let dist_log = (lp.0 - start_log.0).hypot(lp.1 - start_log.1);
                 if dist_log > 14.0 {
                     self.state.set_annotation_tail(id, ix, iy);
@@ -1256,10 +1256,10 @@ impl ScreenshotEditorView {
                     }
                 }
             }
-            Drag::BubbleDrag { id, .. } => {
+            Drag::Bubble { id, .. } => {
                 self.open_edit_text(id, true, window, cx);
             }
-            Drag::NumberDrag { id, start_log, .. } => {
+            Drag::Number { id, start_log, .. } => {
                 let dist = (lp.0 - start_log.0).hypot(lp.1 - start_log.1);
                 if dist <= 14.0 {
                     if let Some(ann) = self.state.annotation_mut(id) {

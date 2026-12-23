@@ -138,7 +138,7 @@ pub const ROT_STEP: u32 = 90;
 
 /// Chuẩn hoá về 0..359 (số âm + vượt vòng).
 pub fn norm_deg(deg: i64) -> u32 {
-    (((deg % 360) + 360) % 360) as u32
+    deg.rem_euclid(360) as u32
 }
 
 /// Xoay thêm `step` lần (dương = theo chiều kim, như nút ⟳ của lightbox).

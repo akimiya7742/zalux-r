@@ -917,6 +917,7 @@ impl RootShell {
                     || s.side_filter_open
                     || s.react_for.is_some()
                     || s.chat_menu
+                    || s.avatar_menu_open
                     || s.sticker_open
                     || s.settings_open
                     || s.sync_open
@@ -1303,10 +1304,11 @@ fn render_csd_titlebar(title: &str, pal: theme::Palette, window: &Window) -> gpu
             .into_any_element()
     };
 
+    type ClickCb = Box<dyn Fn(&mut Window, &mut App) + 'static>;
     let ctrl_btn = |id: &'static str,
                     glyph: &'static str,
                     danger: bool,
-                    on_click: Box<dyn Fn(&mut Window, &mut App) + 'static>| {
+                    on_click: ClickCb| {
         div()
             .id(id)
             .w(px(36.0))
@@ -2619,6 +2621,9 @@ impl Render for RootShell {
                 root = root.child(gpui::deferred(m).with_priority(65));
             }
             if let Some(m) = menu::render_quick_react_bar(&self.store, window, cx) {
+                root = root.child(gpui::deferred(m).with_priority(65));
+            }
+            if let Some(m) = rail::render_avatar_menu_popover(&self.store, cx) {
                 root = root.child(gpui::deferred(m).with_priority(65));
             }
         }

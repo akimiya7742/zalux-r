@@ -205,7 +205,7 @@ impl RelayClient {
             }
         };
         self.probe_round(relays, base, counter);
-        send_all(&self.sock, relays, &pkts);
+        send_all(&self.sock, relays, pkts);
         let deadline = Instant::now() + timeout;
         let mut buf = [0u8; 2048];
         while Instant::now() < deadline {
@@ -230,7 +230,7 @@ impl RelayClient {
                     base = base.wrapping_add(1);
                     counter = counter.wrapping_add(1);
                     self.probe_round(relays, base, counter);
-                    send_all(&self.sock, relays, &pkts);
+                    send_all(&self.sock, relays, pkts);
                 }
                 // Một relay trong danh sách có thể trả ICMP port-unreachable (relay đã chết
                 // hoặc chặn UDP) → `recv_from` trả `ConnectionRefused`. Không được coi là
@@ -247,7 +247,7 @@ impl RelayClient {
                     base = base.wrapping_add(1);
                     counter = counter.wrapping_add(1);
                     self.probe_round(relays, base, counter);
-                    send_all(&self.sock, relays, &pkts);
+                    send_all(&self.sock, relays, pkts);
                 }
                 Err(e) => return Err(e),
             }

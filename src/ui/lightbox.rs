@@ -898,8 +898,8 @@ impl LightboxView {
             ocr_actions::cache_key_for_lang(url, rot, self.ocr_popup.lang_choice);
 
         // --- Auto-detect: chỉ một lần cho mỗi slide, debounce 180ms ---
-        if ocr_enabled && auto_detect && self.ocr_detect_key != slide_key {
-            if matches!(ocr::capability(), OcrCapability::Ready { .. }) {
+        if ocr_enabled && auto_detect && self.ocr_detect_key != slide_key
+            && matches!(ocr::capability(), OcrCapability::Ready { .. }) {
                 self.ocr_detect_key = slide_key.to_string();
                 self.ocr_detect_seq = self.ocr_detect_seq.wrapping_add(1);
                 let seq = self.ocr_detect_seq;
@@ -954,7 +954,6 @@ impl LightboxView {
                     .detach();
                 }
             }
-        }
 
         // --- Tiêu thụ yêu cầu chạy OCR thật ---
         if !self.ocr_pending_run {
@@ -1690,7 +1689,7 @@ impl Render for LightboxView {
                                     let url_play = url_retry.clone();
                                     // #0110: dừng pipeline ffmpeg + nhả file cache TRƯỚC khi
                                     // xoá (Windows khoá file đang phát) và hiện trạng thái tải lại.
-                                    let _ = this.update(cx, |lb, _| {
+                                    this.update(cx, |lb, _| {
                                         lb.video_player.stop();
                                         lb.video_player.set_loading(true);
                                     });
@@ -1706,19 +1705,19 @@ impl Render for LightboxView {
                                         .and_then(|r| r);
                                         match res {
                                             Err(e) => {
-                                                let _ = this.update(cx, |lb, _| {
+                                                this.update(cx, |lb, _| {
                                                     // Chỉ gắn lỗi lại nếu vẫn đang xem đúng video này;
                                                     // user đã chuyển media/đóng lightbox thì không phá state mới.
                                                     if lb.video_url == url_play {
                                                         lb.video_player.set_error(e.clone());
                                                     }
                                                 });
-                                                let _ = st.update(cx, |s, cx| {
+                                                st.update(cx, |s, cx| {
                                                     s.show_toast(e, true, cx);
                                                 });
                                             }
                                             Ok(_) => {
-                                                let _ = this.update(cx, |lb, cx| {
+                                                this.update(cx, |lb, cx| {
                                                     // #0110: lightbox đã đóng (`video_url` rỗng) hoặc
                                                     // user chuyển sang media khác trong lúc tải →
                                                     // không phát lại video cũ khi cửa sổ đã ẩn.
@@ -1777,7 +1776,7 @@ impl Render for LightboxView {
             let bar_w = if vid_fs {
                 (avail_w * 0.92).clamp(420.0, 980.0)
             } else {
-                avail_w.min(860.0).max(420.0).min(avail_w)
+                avail_w.clamp(420.0, 860.0).min(avail_w)
             };
             let mut seek_segments = div()
                 .flex_1()
@@ -2159,7 +2158,7 @@ impl Render for LightboxView {
                                             })
                                             .await
                                             .unwrap_or(false);
-                                            let _ = cx.update(|cx| {
+                                            cx.update(|cx| {
                                                 st.update(cx, |s, cx| {
                                                     let lang = s.lang();
                                                     let m = if ok {

@@ -301,7 +301,7 @@ pub fn bgra_to_rgba(raw: &[u8], width: u32, height: u32) -> Option<image::RgbaIm
         return None;
     }
     let mut out = Vec::with_capacity(expected);
-    for px in raw[..expected].chunks_exact(4) {
+    for px in raw[..expected].as_chunks::<4>().0 {
         out.push(px[2]);
         out.push(px[1]);
         out.push(px[0]);

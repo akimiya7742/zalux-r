@@ -14,6 +14,8 @@ pub mod group_engine;
 pub mod group_media;
 pub mod live;
 pub mod media;
+pub mod media_lock;
+pub mod profile;
 pub mod rich;
 pub mod rtf;
 pub mod screen_portal;
@@ -23,7 +25,7 @@ pub mod sync;
 pub mod vault;
 pub mod video_decode;
 
-pub use core::{default_data_dir, data_dir_from, AppCore, EventTx};
+pub use core::{data_dir_from, default_data_dir, root_data_dir, AppCore, EventTx};
 pub use zalo_media::video::resolve_media_tool;
 
 /// Thông báo chung cho các module chưa port ở G0.

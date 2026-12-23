@@ -298,21 +298,18 @@ pub async fn run_forever(
 ) {
     let mut backoff = 1u64;
     loop {
-        match WsConnection::connect(&url, &cookie, &user_agent).await {
-            Ok(mut conn) => {
-                backoff = 1;
-                loop {
-                    match conn.next_event().await {
-                        Ok(Some(v)) => {
-                            if tx.send(v).is_err() {
-                                return;
-                            }
+        if let Ok(mut conn) = WsConnection::connect(&url, &cookie, &user_agent).await {
+            backoff = 1;
+            loop {
+                match conn.next_event().await {
+                    Ok(Some(v)) => {
+                        if tx.send(v).is_err() {
+                            return;
                         }
-                        Ok(None) | Err(_) => break,
                     }
+                    Ok(None) | Err(_) => break,
                 }
             }
-            Err(_) => {}
         }
         tokio::time::sleep(Duration::from_secs(backoff)).await;
         backoff = (backoff * 2).min(30);

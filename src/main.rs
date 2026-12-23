@@ -702,6 +702,14 @@ fn configure_safe_stdio_log_windows() {
 }
 
 fn main() {
+    // Khởi tạo hồ sơ cô lập (`--profile <id>`, tối đa 3 hồ sơ) NGAY TỪ ĐẦU trước khi mở log,
+    // single-instance, OS Keyring hay SQLCipher DB để đảm bảo cô lập tuyệt đối 100%.
+    if let Err(err) = system::profiles::init_from_cli_args() {
+        eprintln!("Zalux: {err}");
+        std::process::exit(1);
+    }
+    system::profiles::install_media_handoff_hook();
+
     // Chế độ kiểm tra API liên tục không cần mở GUI (`--api-check` / `--api-watch [giây]`
     // hoặc `ZALUX_API_CHECK=1` / `ZALUX_API_WATCH=60`).
     if let Some(watch_secs) = selftest::cli_api_check_mode() {

@@ -46,7 +46,7 @@ pub fn rgba_to_rgb(rgba: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         return None;
     }
     let mut rgb = Vec::with_capacity(pixel_count * 3);
-    for px in rgba[..pixel_count * 4].chunks_exact(4) {
+    for px in rgba[..pixel_count * 4].as_chunks::<4>().0 {
         rgb.push(px[0]);
         rgb.push(px[1]);
         rgb.push(px[2]);
@@ -226,7 +226,7 @@ pub fn rgba_to_jpeg(rgba: &[u8], width: u32, height: u32, quality: &str) -> Opti
     }
     let q = quality.parse::<u8>().unwrap_or(80).clamp(1, 100);
     let mut rgb = Vec::with_capacity(pixel_count * 3);
-    for px in rgba[..pixel_count * 4].chunks_exact(4) {
+    for px in rgba[..pixel_count * 4].as_chunks::<4>().0 {
         rgb.push(px[0]);
         rgb.push(px[1]);
         rgb.push(px[2]);
@@ -251,7 +251,7 @@ fn jpeg_dimensions(jpeg: &[u8]) -> (u32, u32) {
             break;
         }
         let seg_len = u16::from_be_bytes([jpeg[i + 2], jpeg[i + 3]]) as usize;
-        if matches!(marker, 0xC0 | 0xC1 | 0xC2) && i + 8 < jpeg.len() {
+        if matches!(marker, 0xC0..=0xC2) && i + 8 < jpeg.len() {
             let h = u16::from_be_bytes([jpeg[i + 5], jpeg[i + 6]]) as u32;
             let w = u16::from_be_bytes([jpeg[i + 7], jpeg[i + 8]]) as u32;
             return (w, h);
@@ -302,6 +302,18 @@ pub fn is_ir_camera_label(label: &str) -> bool {
 /// - `None`: không mở hoặc không xác định được (ví dụ metadata node).
 #[cfg(target_os = "linux")]
 fn probe_v4l2_is_ir(dev_path: &str) -> Option<bool> {
+    // Không mở dò `/dev/videoN` bằng ffmpeg khi một cửa sổ Zalux khác đang dùng camera đó
+    // (tránh gây lỗi hoặc gián đoạn luồng V4L2 độc quyền).
+    if let Ok(root) = crate::root_data_dir() {
+        if crate::media_lock::is_device_held_by_other_profile(
+            &root,
+            crate::media_lock::MediaDeviceKind::Camera,
+            dev_path,
+            crate::profile::active_profile_id(),
+        ) {
+            return None;
+        }
+    }
     let out = Command::new("ffmpeg")
         .args(["-hide_banner", "-f", "v4l2", "-list_formats", "all", "-i", dev_path])
         .stdin(Stdio::null())
@@ -428,6 +440,7 @@ pub(crate) fn parse_avfoundation_video_devices(stderr_text: &str) -> Vec<VideoDe
 /// - Linux: `/sys/class/video4linux/video*` (bỏ node metadata `index != 0`).
 /// - Windows: `ffmpeg -list_devices true -f dshow -i dummy`.
 /// - macOS: `ffmpeg -f avfoundation -list_devices true -i ""`.
+///
 /// Tự gắn cờ & đẩy camera hồng ngoại (IR) xuống cuối danh sách (camera màu luôn ưu tiên trước).
 pub fn list_video_devices() -> Vec<VideoDeviceInfo> {
     #[cfg(target_os = "windows")]
@@ -580,16 +593,14 @@ struct AuAssembler {
 impl AuAssembler {
     fn push_nal(&mut self, nal: &[u8]) -> Option<Vec<u8>> {
         let body = strip_prefix(nal);
-        let Some(&hdr) = body.first() else {
-            return None;
-        };
+        let &hdr = body.first()?;
         let ntype = hdr & 0x1f;
         let is_vcl = matches!(ntype, 1..=5);
         // Trong H.264 slice_header, bit cao nhất của byte đầu (`body[1] & 0x80`) == 1 tương ứng
         // Exp-Golomb `first_mb_in_slice == 0` (bắt đầu một frame mới).
         let is_first_slice = is_vcl && body.get(1).is_some_and(|b| (b & 0x80) != 0);
         let starts_new_au = self.has_vcl
-            && (ntype == 9 || matches!(ntype, 6 | 7 | 8) || is_first_slice);
+            && (ntype == 9 || matches!(ntype, 6..=8) || is_first_slice);
 
         let emitted = if starts_new_au {
             self.has_vcl = false;
@@ -634,6 +645,31 @@ pub fn start_capture_with_preview(
 ) {
     std::thread::spawn(move || {
         let device = crate::call_engine::preferred_camera_device(&core.data_dir);
+        let cam_lease = match crate::media_lock::acquire_for_current_profile(
+            crate::media_lock::MediaDeviceKind::Camera,
+            &device,
+            true,
+        ) {
+            Ok(lease) => lease,
+            Err(busy) => {
+                eprintln!(
+                    "[call] camera {device} đang bận ở hồ sơ '{}'",
+                    busy.holder_name()
+                );
+                core.emit(
+                    "media-device-busy",
+                    json!({
+                        "kind": "camera",
+                        "device": device,
+                        "holder_profile_id": busy.holder_profile_id(),
+                        "holder_name": busy.holder_name(),
+                        "call_id": call_id,
+                        "is_group": false,
+                    }),
+                );
+                return;
+            }
+        };
         let (filter_key, mirror) = crate::call_engine::saved_camera_filter_pref(&core.data_dir);
         let (bg_key, bg_img) = crate::call_engine::saved_camera_background_pref(&core.data_dir);
         let filter = zalo_media::video::WebcamFilter::from_key(&filter_key);
@@ -643,10 +679,13 @@ pub fn start_capture_with_preview(
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[call] không mở được camera {device}: {e}");
+                drop(cam_lease);
                 return;
             }
         };
         run_1v1_capture_loop(core, call_id, transport, stop, fps, capture, "camera");
+        // Nhả khoá camera ngay sau khi `capture.stop()` đã đóng hẳn thiết bị V4L2/DirectShow.
+        drop(cam_lease);
     });
 }
 
@@ -783,19 +822,47 @@ fn run_1v1_capture_loop(
         capture.stop();
 }
 
+/// Kênh chia sẻ đẩy khung H.264 Annex-B `(au, is_key, capture_us)` vào `GroupMediaRunner`.
+pub type GroupVideoSink = Arc<Mutex<Option<SyncSender<(Vec<u8>, bool, Option<u64>)>>>>;
+
 /// Bật camera nhóm (preview cục bộ `grp-local` ngay từ giai đoạn `calling`) và tự động đẩy Annex-B
 /// vào kênh của `GroupMediaRunner` ngay khi `sink` được gắn mà không cần đóng/mở lại V4L2.
 /// Dừng ngay lập tức khi `stop` (kết thúc cuộc gọi) HOẶC `cam_stop` (tắt camera / đổi thiết bị) bật `true`.
 pub fn start_capture_to_with_preview(
     core: Arc<AppCore>,
     call_id: String,
-    sink: Arc<Mutex<Option<SyncSender<(Vec<u8>, bool, Option<u64>)>>>>,
+    sink: GroupVideoSink,
     stop: Arc<AtomicBool>,
     cam_stop: Arc<AtomicBool>,
     fps: u32,
 ) {
     std::thread::spawn(move || {
         let device = crate::call_engine::preferred_camera_device(&core.data_dir);
+        let cam_lease = match crate::media_lock::acquire_for_current_profile(
+            crate::media_lock::MediaDeviceKind::Camera,
+            &device,
+            true,
+        ) {
+            Ok(lease) => lease,
+            Err(busy) => {
+                eprintln!(
+                    "[group] camera {device} đang bận ở hồ sơ '{}'",
+                    busy.holder_name()
+                );
+                core.emit(
+                    "media-device-busy",
+                    json!({
+                        "kind": "camera",
+                        "device": device,
+                        "holder_profile_id": busy.holder_profile_id(),
+                        "holder_name": busy.holder_name(),
+                        "call_id": call_id,
+                        "is_group": true,
+                    }),
+                );
+                return;
+            }
+        };
         let (filter_key, mirror) = crate::call_engine::saved_camera_filter_pref(&core.data_dir);
         let (bg_key, bg_img) = crate::call_engine::saved_camera_background_pref(&core.data_dir);
         let filter = zalo_media::video::WebcamFilter::from_key(&filter_key);
@@ -805,6 +872,7 @@ pub fn start_capture_to_with_preview(
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[group] không mở được camera {device}: {e}");
+                drop(cam_lease);
                 return;
             }
         };
@@ -910,6 +978,8 @@ pub fn start_capture_to_with_preview(
         }
         drop(prev_tx);
         capture.stop();
+        // Nhả khoá camera ngay sau khi `capture.stop()` đã đóng hẳn thiết bị V4L2/DirectShow.
+        drop(cam_lease);
     });
 }
 
@@ -919,7 +989,7 @@ pub fn start_screen_capture_to_with_preview(
     core: Arc<AppCore>,
     call_id: String,
     capture: VideoCapture,
-    sink: Arc<Mutex<Option<SyncSender<(Vec<u8>, bool, Option<u64>)>>>>,
+    sink: GroupVideoSink,
     stop: Arc<AtomicBool>,
     screen_stop: Arc<AtomicBool>,
     fps: u32,
@@ -1735,9 +1805,9 @@ impl H264Assembler {
                     .iter()
                     .filter_map(|(&old_ts, old)| {
                         let old_max = *old.packets.keys().next_back()?;
-                        if emitted_key && old_max < min_i {
-                            Some(old_ts)
-                        } else if min_i > old_max.saturating_add(2) {
+                        if (emitted_key && old_max < min_i)
+                            || min_i > old_max.saturating_add(2)
+                        {
                             Some(old_ts)
                         } else {
                             None

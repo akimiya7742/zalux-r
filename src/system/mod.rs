@@ -8,6 +8,7 @@ pub mod dock_badge;
 pub mod hotkey_probe;
 pub mod notification;
 pub mod ocr;
+pub mod profiles;
 pub mod screenshot;
 pub mod single_instance;
 pub mod sound;
@@ -140,9 +141,16 @@ impl SystemManager {
         tray::install(event_tx);
     }
 
-    /// Tổng unread: cập nhật tray icon badge + DBus Unity LauncherEntry dock badge.
+    /// Tổng unread: cập nhật tray icon badge + trạng thái runtime dùng chung + DBus Unity LauncherEntry dock badge.
     pub fn set_unread(total: i64) {
         tray::set_unread(total);
+        let clamped = total.max(0);
+        crate::app::spawn_bg(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                profiles::sync_local_unread_status(clamped);
+            })
+            .await;
+        });
         dock_badge::ensure_publisher();
     }
 

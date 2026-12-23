@@ -296,7 +296,7 @@ where
         if let Some(res) = controller.result().cloned() {
             let text = res.full_text.clone();
             if let Some(state) = controller.textarea.clone() {
-                let _ = state.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                state.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
             } else {
                 let created = cx.new(|cx| {
                     TextareaState::new(window, cx)
@@ -304,7 +304,7 @@ where
                         .soft_wrap(true)
                         .submit_on_enter(false)
                 });
-                let _ = created.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
+                created.update(cx, |s, cx| s.set_value(text.clone(), window, cx));
                 controller.textarea = Some(created);
             }
         }

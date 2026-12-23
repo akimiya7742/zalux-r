@@ -40,6 +40,9 @@ struct LiveState {
     next_gen: u64,
 }
 
+type WsOutSlot = Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u16, u8, String)>>>>;
+type FriendsRawCache = Arc<Mutex<Option<(std::time::Instant, Vec<Value>)>>>;
+
 #[derive(Clone)]
 pub struct AppCore {
     pub data_dir: PathBuf,
@@ -79,8 +82,7 @@ pub struct AppCore {
     pub(crate) pending_group_gaps: Arc<Mutex<std::collections::HashMap<String, i64>>>,
     /// Kênh gửi lệnh qua WS realtime (cmd, subCmd, body). `None` khi chưa có
     /// kết nối; `request_old_reactions` dùng kênh này để không cần await.
-    pub(crate) ws_out:
-        Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u16, u8, String)>>>>,
+    pub(crate) ws_out: WsOutSlot,
     /// Trạng thái vòng đời WS realtime nguyên tử (`running_gen` + `next_gen`).
     live_state: Arc<Mutex<LiveState>>,
     /// Chờ WS `file_done` (cmd 601) cho upload asyncfile: fileId → fileUrl.
@@ -98,7 +100,7 @@ pub struct AppCore {
     /// Cache dùng chung + singleflight lock cho `/api/social/friend/getfriends`:
     /// chia sẻ xuyên suốt giữa `threads()`, `friends_list()`, `friend_global_ids()` và `sync`
     /// để tránh gọi trùng lặp dẫn tới Zalo rate-limit (HTTP 429 / empty body).
-    pub(crate) friends_raw_cache: Arc<Mutex<Option<(std::time::Instant, Vec<Value>)>>>,
+    pub(crate) friends_raw_cache: FriendsRawCache,
     pub(crate) friends_fetch_lock: Arc<tokio::sync::Mutex<()>>,
     /// Cache dùng chung (TTL 45s) cho `/api/social/friend/onlines`.
     pub(crate) onlines_cache: Arc<Mutex<Option<(std::time::Instant, Value)>>>,
@@ -734,7 +736,8 @@ pub fn data_dir_from(
     Ok(base.join("me.zalo.lite.unofficial"))
 }
 
-pub fn default_data_dir() -> Result<PathBuf, String> {
+/// Thư mục dữ liệu gốc (không phụ thuộc `--profile`), nơi đặt `profiles.json` và `runtime/`.
+pub fn root_data_dir() -> Result<PathBuf, String> {
     #[cfg(target_os = "windows")]
     {
         if let Some(p) = std::env::var_os("APPDATA")
@@ -769,6 +772,15 @@ pub fn default_data_dir() -> Result<PathBuf, String> {
     let xdg = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from);
     let home = std::env::var_os("HOME").map(PathBuf::from);
     data_dir_from(xdg, home)
+}
+
+/// Thư mục dữ liệu của hồ sơ đang hoạt động (`default` → `<root>`, hồ sơ phụ → `<root>/profiles/<id>`).
+pub fn default_data_dir() -> Result<PathBuf, String> {
+    let root = root_data_dir()?;
+    Ok(crate::profile::profile_data_dir(
+        &root,
+        crate::profile::active_profile_id(),
+    ))
 }
 
 #[cfg(test)]

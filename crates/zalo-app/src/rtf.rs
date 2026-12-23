@@ -90,18 +90,16 @@ pub fn sanitize_bg_css(raw: &str) -> Option<String> {
     if let Some(hex) = sanitize_hex_color(t) {
         return Some(hex);
     }
-    if low.starts_with("linear-gradient(")
+    if (low.starts_with("linear-gradient(")
         || low.starts_with("radial-gradient(")
         || low.starts_with("rgb(")
-        || low.starts_with("rgba(")
-    {
-        if t.chars().all(|c| {
+        || low.starts_with("rgba("))
+        && t.chars().all(|c| {
             c.is_ascii_alphanumeric()
                 || matches!(c, '(' | ')' | ',' | '.' | '%' | '#' | ' ' | '-' | '+')
         }) {
             return Some(t.to_string());
         }
-    }
     None
 }
 

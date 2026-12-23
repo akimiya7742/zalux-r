@@ -790,7 +790,7 @@ pub fn parse_bank_syntax(text: &str) -> Option<BankCardInfo> {
         }
         if !line_had && line_idx > 0 && holder_lines.is_empty() {
             let clean = line
-                .trim_start_matches(|c: char| matches!(c, '-' | ':' | '•' | ' '))
+                .trim_start_matches(['-', ':', '•', ' '])
                 .trim();
             if (3..=56).contains(&clean.len())
                 && clean.chars().all(|c| c.is_alphabetic() || c.is_whitespace())
@@ -1568,7 +1568,7 @@ fn set_msg_hover(store: &Entity<AppStore>, msg_idx: usize, hovered: bool, cx: &m
             cx.background_executor()
                 .timer(Duration::from_millis(180))
                 .await;
-            let _ = st.update(cx, |s, cx| {
+            st.update(cx, |s, cx| {
                 if s.hovered_msg_gen == gen && s.hovered_msg_idx == Some(msg_idx) {
                     HOVER_RX_CLIPPED.with(|c| c.set(None));
                     s.hovered_msg_idx = None;
@@ -2769,10 +2769,11 @@ fn render_hover_toolbar(
     let btn_sz = if compact { 22.0 } else { 24.0 };
     let ico_sz = if compact { 12.5 } else { 13.5 };
 
+    type ToolClickCb = Box<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App)>;
     let tool_btn = |id: String,
                     tooltip: &'static str,
                     kind: IconKind,
-                    on_click: Box<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App)>| {
+                    on_click: ToolClickCb| {
         let hover_bg = pal.surface3;
         let st_btn = st_hov_btn.clone();
         div()
@@ -6559,7 +6560,8 @@ fn render_system_note(
         msg.text.clone()
     };
     let hls = system_highlights(&msg.raw);
-    let mut segments: Vec<(String, Option<(String, u8, String)>)> = Vec::new();
+    type SystemSegment = (String, Option<(String, u8, String)>);
+    let mut segments: Vec<SystemSegment> = Vec::new();
     let mut pill_avatars: Vec<(String, String)> = Vec::new();
     let mut rest = text;
     for (name, ty, uid) in &hls {
@@ -6882,7 +6884,7 @@ fn extract_card_bg_gradient(bg: &str) -> Option<Background> {
     let low = bg.to_ascii_lowercase();
     if low.starts_with("linear-gradient(") {
         let mut colors: Vec<Hsla> = Vec::new();
-        for tok in bg.split(|c: char| matches!(c, '(' | ')' | ',' | ' ')) {
+        for tok in bg.split(['(', ')', ',', ' ']) {
             let t = tok.trim();
             if t.starts_with('#') {
                 if let Some(c) = parse_hex_color(t) {

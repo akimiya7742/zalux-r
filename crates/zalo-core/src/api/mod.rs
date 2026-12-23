@@ -263,7 +263,7 @@ pub async fn pc_get_with_cookies(
         pairs.append_pair("params", &body);
     }
     let v = send_get_json_retry(url, cookie, &format!("pc api {path}")).await?;
-    Ok(pc_decode_envelope(secret_b64, &v)?)
+    pc_decode_envelope(secret_b64, &v)
 }
 
 /// GET API PC không đính `params=` (chỉ `zpw_ver` + `zpw_type`, vd. `/api/group/getlg/v4`).
@@ -282,7 +282,7 @@ pub async fn pc_get_plain(
         pairs.append_pair("zpw_type", &ctx.api_type.to_string());
     }
     let v = send_get_json_retry(url, cookie, &format!("pc api {path}")).await?;
-    Ok(pc_decode_envelope(secret_b64, &v)?)
+    pc_decode_envelope(secret_b64, &v)
 }
 
 /// POST API PC đặt `params=<AES(secret)>` trên query string, body rỗng (vd. `sendGif`).

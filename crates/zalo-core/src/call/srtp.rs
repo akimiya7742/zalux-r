@@ -256,7 +256,7 @@ impl SrtpKey {
         }
         let body_len = srtp.len() - TAG_LEN_32;
         let expected = self.tag(&srtp[..body_len], roc);
-        if &expected[..TAG_LEN_32] != &srtp[body_len..] {
+        if expected[..TAG_LEN_32] != srtp[body_len..] {
             return Err(ZaloApiError::Crypto("srtp tag32 sai".into()));
         }
         let seq = u16::from_be_bytes([srtp[2], srtp[3]]);

@@ -1166,6 +1166,7 @@ impl Render for MobileDockView {
                 this.avatar_menu_open = !this.avatar_menu_open;
                 if this.avatar_menu_open {
                     this.avatar_menu_gen = this.avatar_menu_gen.wrapping_add(1);
+                    crate::ui::rail::refresh_profile_menu_items(this.store.clone(), cx);
                 }
                 cx.notify();
             }))
@@ -1275,13 +1276,29 @@ impl Render for MobileDockView {
             let st_settings = self.store.clone();
             let view_settings = cx.entity().clone();
             let view_out = cx.entity().clone();
+            let view_acct_close = cx.entity().clone();
+            let acct_on_close: std::rc::Rc<dyn Fn(&mut App)> =
+                std::rc::Rc::new(move |cx: &mut App| {
+                    view_acct_close.update(cx, |this, cx| {
+                        this.close_avatar_menu(cx);
+                    });
+                });
+            let accounts_sec = crate::ui::rail::render_accounts_menu_section(
+                &self.store,
+                "mdock-av",
+                lang,
+                pal,
+                pop_hover,
+                acct_on_close,
+                cx,
+            );
 
             let pop_card = div()
                 .id("mdock-avatar-popover")
                 .absolute()
                 .right(px(0.0))
                 .bottom(px(DOCK_HEIGHT_PX + 10.0))
-                .w(px(218.0))
+                .w(px(236.0))
                 .p(px(6.0))
                 .rounded(px(15.0))
                 .bg(pop_bg)
@@ -1366,12 +1383,17 @@ impl Render for MobileDockView {
                                 .child(t(lang, "Thông tin cá nhân", "My profile")),
                         ),
                 )
+                .child(accounts_sec)
                 .child(
                     div()
                         .id("mdock-menu-settings")
                         .w_full()
+                        .mt(px(4.0))
+                        .pt(px(8.0))
+                        .border_t_1()
+                        .border_color(pal.line_soft)
                         .px(px(9.0))
-                        .py(px(8.0))
+                        .pb(px(8.0))
                         .rounded(px(10.0))
                         .flex()
                         .items_center()

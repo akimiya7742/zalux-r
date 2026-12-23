@@ -430,7 +430,7 @@ pub fn clear_cache() {
 /// Chuyển RGBA8 thành BGRA8 (định dạng nội bộ của `gpui::RenderImage`).
 #[inline]
 pub fn rgba_to_bgra_in_place(buf: &mut [u8]) {
-    for px in buf.chunks_exact_mut(4) {
+    for px in buf.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
 }
@@ -458,7 +458,7 @@ pub fn render_image_from_rgb24(width: u32, height: u32, rgb: &[u8]) -> Option<Ar
         return None;
     }
     let mut bgra = Vec::with_capacity(pixels * 4);
-    for px in rgb[..pixels * 3].chunks_exact(3) {
+    for px in rgb[..pixels * 3].as_chunks::<3>().0 {
         bgra.push(px[2]);
         bgra.push(px[1]);
         bgra.push(px[0]);
@@ -1241,7 +1241,7 @@ pub fn request_gif_hover_frames(
                     }
                     if out_frames.is_empty() {
                         let (num, den) = f.delay().numer_denom_ms();
-                        let d = if den > 0 { num / den } else { num };
+                        let d = num.checked_div(den).unwrap_or(num);
                         delay_ms = (d.max(40).saturating_mul(step as u32)).clamp(50, 220);
                     }
                     let mut rgba = f.into_buffer();

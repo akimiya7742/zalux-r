@@ -98,6 +98,7 @@ impl Signalling {
         api::pc_get_with_cookies(ctx, secret, &self.host, path, payload, Some(cookies)).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn request_call(
         &self,
         ctx: &Context,
@@ -265,6 +266,7 @@ impl Signalling {
     /// Gọi nhóm đi: `12433 requestcall`.
     /// `group_id` là ID hội thoại 18 số dạng chuỗi, `partners` là uid dài.
     /// `type_request`: 1 thoại, 3 video. Đã verify live err=0.
+    #[allow(clippy::too_many_arguments)]
     pub async fn group_requestcall(
         &self,
         ctx: &Context,
@@ -294,6 +296,7 @@ impl Signalling {
     }
 
     /// `12097 group/ping` + `12098 broadcast` — giữ nhịp phòng mỗi `interval` (9000ms).
+    #[allow(clippy::too_many_arguments)]
     pub async fn group_ping(
         &self,
         ctx: &Context,

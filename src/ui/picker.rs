@@ -1593,6 +1593,7 @@ impl PickerView {
         col.into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_bottom_bar(
         &self,
         mine: &[api::StickerPack],
@@ -1930,7 +1931,8 @@ impl PickerView {
         }
 
         // Nhóm theo danh mục gốc Zalo khi không lọc từ khoá.
-        let mut sections: Vec<(String, Vec<(usize, String, String)>)> = Vec::new();
+        type EmojiSection = (String, Vec<(usize, String, String)>);
+        let mut sections: Vec<EmojiSection> = Vec::new();
         for row in filtered_rows {
             if filtering {
                 match sections.last_mut() {
@@ -2037,6 +2039,7 @@ impl PickerView {
         col.into_any_element()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_gif_tab(
         &self,
         items: &[api::GifItem],

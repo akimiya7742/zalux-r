@@ -345,6 +345,12 @@ pub fn reset_session(store: Entity<AppStore>, cx: &mut App) {
         cx.emit(AppEvent::LoggedInChanged(false));
         cx.notify();
     });
+    spawn_bg(async move {
+        let _ = tokio::task::spawn_blocking(|| {
+            system::profiles::sync_local_identity_and_status("", "", 0, false);
+        })
+        .await;
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -805,6 +811,62 @@ pub fn handle_event(store: &Entity<AppStore>, ev: &str, payload: Value, cx: &mut
             .detach();
         }
         "system-event" => handle_system_event(store, payload, cx),
+        "media-device-busy" => {
+            let kind = payload
+                .get("kind")
+                .and_then(|x| x.as_str())
+                .unwrap_or("camera");
+            let holder = payload
+                .get("holder_name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let is_group = payload
+                .get("is_group")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false);
+            store.update(cx, |s, cx| {
+                let lang = s.lang();
+                if kind == "camera" {
+                    if is_group {
+                        if let Some(g) = s.group_call.as_mut() {
+                            g.cam_on = false;
+                        }
+                    } else if let Some(c) = s.call_state.as_mut() {
+                        c.cam_on = false;
+                    }
+                    s.emit_active_call_window(cx);
+                    let msg = if holder.is_empty() {
+                        i18n::t(
+                            lang,
+                            "Camera đang được dùng ở một cửa sổ Zalux khác.",
+                            "Camera is currently in use by another Zalux window.",
+                        )
+                        .to_string()
+                    } else if lang.is_en() {
+                        format!("Camera is in use by {holder}.")
+                    } else {
+                        format!("Camera đang được dùng bởi tài khoản {holder}.")
+                    };
+                    s.show_toast(msg, true, cx);
+                } else {
+                    let msg = if holder.is_empty() {
+                        i18n::t(
+                            lang,
+                            "Micro đang được dùng ở một cửa sổ Zalux khác.",
+                            "Microphone is currently in use by another Zalux window.",
+                        )
+                        .to_string()
+                    } else if lang.is_en() {
+                        format!("Microphone is also in use by {holder}.")
+                    } else {
+                        format!("Micro cũng đang được dùng bởi tài khoản {holder}.")
+                    };
+                    s.show_toast(msg, false, cx);
+                }
+            });
+        }
         "legacy-session-incomplete" => store.update(cx, |s, cx| {
             let msg = i18n::t(
                 s.lang(),
@@ -994,6 +1056,8 @@ fn handle_qr_done(store: &Entity<AppStore>, payload: Value, cx: &mut App) {
         s.saved_packs = saved_packs;
         s.sticker_recent = sticker_recent;
         s.account = format!("uid {uid}");
+        let sync_uid = uid.clone();
+        let sync_name = qr_name.clone();
         s.my_uid = uid;
         s.logged_in = true;
         s.qr_image = None;
@@ -1005,6 +1069,12 @@ fn handle_qr_done(store: &Entity<AppStore>, payload: Value, cx: &mut App) {
             avatar: qr_avatar,
             ..Default::default()
         };
+        spawn_bg(async move {
+            let _ = tokio::task::spawn_blocking(move || {
+                system::profiles::sync_local_identity_and_status(&sync_uid, &sync_name, 0, false);
+            })
+            .await;
+        });
         s.rail_tab = 0;
         s.side_tab = 0;
         s.contacts_tab = 0;
@@ -2827,6 +2897,44 @@ pub fn handle_system_event(store: &Entity<AppStore>, payload: Value, cx: &mut Ap
             store.update(cx, |_, cx| {
                 cx.emit(AppEvent::QuitApp);
             });
+        }
+        "release-camera" => {
+            let (stop_1v1, stop_grp) = store.update(cx, |s, cx| {
+                let mut released_1v1 = false;
+                let mut released_grp = false;
+                if let Some(c) = s.call_state.as_mut() {
+                    if c.cam_on {
+                        c.cam_on = false;
+                        released_1v1 = true;
+                    }
+                }
+                if let Some(g) = s.group_call.as_mut() {
+                    if g.cam_on {
+                        g.cam_on = false;
+                        released_grp = true;
+                    }
+                }
+                if released_1v1 || released_grp {
+                    s.emit_active_call_window(cx);
+                    let msg = i18n::t(
+                        s.lang(),
+                        "Đã nhả camera cho cửa sổ tài khoản khác",
+                        "Camera handed off to another account window",
+                    );
+                    s.show_toast(msg, false, cx);
+                }
+                (released_1v1, released_grp)
+            });
+            if stop_1v1 {
+                spawn_bg(async move {
+                    let _ = api::call_camera(false).await;
+                });
+            }
+            if stop_grp {
+                spawn_bg(async move {
+                    let _ = api::group_camera(false).await;
+                });
+            }
         }
         "open-thread" => {
             let tid = payload

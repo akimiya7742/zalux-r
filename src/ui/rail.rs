@@ -9,18 +9,24 @@
 //!   4: Thùng rác (`Trash` + huy hiệu phụ số tin trong thùng rác — tự làm mới bộ đệm khi bấm)
 //! - Dưới cùng: `flex_1()` spacer, lối tắt **Tài liệu của tôi** (`Cloud`) rồi nút **Thiết lập Zalux** (`Settings`), cùng cỡ 42×42 bo 11px.
 
+use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::AnimationExt as _;
 use crate::ui::zoom::px;
-use gpui::{AnyElement, App, Entity, SharedString, Window, div};
+use gpui::{
+    AnyElement, App, AsyncApp, BoxShadow, ElementId, Entity, FontWeight, Hsla, MouseButton,
+    SharedString, Window, div, point,
+};
 use gpui_component::tooltip::Tooltip;
 
 use crate::api;
-use crate::app::{AppEvent, AppStore, chat_actions, social_actions};
+use crate::app::{AppEvent, AppStore, chat_actions, social_actions, spawn_bg};
 use crate::i18n::{Lang, t};
+use crate::system::profiles::{self, MAX_PROFILES, ProfileMenuItem};
+use crate::system::tray::badge_label;
 use crate::ui::common::{count_badge, render_avatar};
 use crate::ui::icons::{IconKind, icon};
 use crate::ui::theme::{Palette, hex, hexa, palette};
@@ -263,12 +269,8 @@ pub fn render_rail(store: &Entity<AppStore>, _window: &mut Window, cx: &mut App)
         me_name.clone()
     };
 
-    // Avatar chính mình 42×42 + chấm xanh online 10px ở góc dưới-phải.
-    // Bấm mở thẻ hồ sơ cá nhân qua `social_actions::open_person_card`.
+    // Avatar chính mình 42×42: bấm mở menu Avatar (Hồ sơ cá nhân · Tài khoản · Thêm tài khoản mới).
     let st_me = store.clone();
-    let uid_click = my_uid;
-    let name_click = me_name;
-    let av_click = avatar.clone();
     let me_ring = if pal.is_dark {
         pal.accent_border
     } else {
@@ -292,16 +294,16 @@ pub fn render_rail(store: &Entity<AppStore>, _window: &mut Window, cx: &mut App)
         .tooltip(move |window, cx| Tooltip::new(me_tip.clone()).build(window, cx))
         .on_click(move |_, _, cx| {
             cx.stop_propagation();
-            social_actions::open_person_card(
-                st_me.clone(),
-                api::GroupMember {
-                    uid: uid_click.clone(),
-                    name: name_click.clone(),
-                    avatar: av_click.clone(),
-                    ..Default::default()
-                },
-                cx,
-            );
+            let opened = st_me.update(cx, |s, cx| {
+                let next = !s.avatar_menu_open;
+                s.close_popovers();
+                s.avatar_menu_open = next;
+                cx.notify();
+                next
+            });
+            if opened {
+                refresh_profile_menu_items(st_me.clone(), cx);
+            }
         })
         .child(render_avatar(
             store,
@@ -312,6 +314,7 @@ pub fn render_rail(store: &Entity<AppStore>, _window: &mut Window, cx: &mut App)
             pal,
             cx,
         ));
+    let _ = (&my_uid, &me_name);
 
     // Tab 0: Tin nhắn (click đúp vào icon danh sách sẽ cuộn lên đầu danh sách hội thoại)
     let st0 = store.clone();
@@ -630,4 +633,682 @@ pub fn render_rail(store: &Entity<AppStore>, _window: &mut Window, cx: &mut App)
         .child(btn_cloud)
         .child(btn_settings)
         .into_any_element()
+}
+
+/// Nạp danh sách hồ sơ (`profiles.json` + trạng thái tiến trình đang mở) trên luồng nền
+/// để menu Avatar hiển thị tức thì mà không chặn luồng UI GPUI.
+pub fn refresh_profile_menu_items(store: Entity<AppStore>, cx: &mut App) {
+    let is_en = store.read(cx).lang().is_en();
+    let weak = store.downgrade();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        let items = spawn_bg(async move {
+            tokio::task::spawn_blocking(move || profiles::snapshot_profiles(is_en))
+                .await
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default();
+        let _ = weak.update(cx, |s, cx| {
+            s.profile_menu_items = items;
+            cx.notify();
+        });
+    })
+    .detach();
+}
+
+/// Dựng mục **Tài khoản** + **Thêm tài khoản mới** gọn gàng (dùng chung cho menu Avatar
+/// trên Rail desktop và Mobile Dock; tuân thủ giới hạn cứng tối đa 3 hồ sơ).
+pub fn render_accounts_menu_section(
+    store: &Entity<AppStore>,
+    id_prefix: &'static str,
+    lang: Lang,
+    pal: Palette,
+    pop_hover: Hsla,
+    on_close: Rc<dyn Fn(&mut App)>,
+    cx: &mut App,
+) -> AnyElement {
+    let (mut items, current_name, current_uid, current_unread, pending_delete) = {
+        let s = store.read(cx);
+        let name = if s.me.name.trim().is_empty() {
+            t(lang, "Tài khoản chính", "Main account").to_string()
+        } else {
+            s.me.name.clone()
+        };
+        (
+            s.profile_menu_items.clone(),
+            name,
+            s.my_uid.clone(),
+            s.unread_total(),
+            s.profile_delete_confirm.clone(),
+        )
+    };
+    if items.is_empty() {
+        items.push(ProfileMenuItem {
+            id: profiles::active_profile_id().to_string(),
+            name: current_name,
+            uid: current_uid,
+            is_default: profiles::is_default_profile(),
+            is_current: true,
+            is_running: true,
+            unread: current_unread,
+        });
+    }
+
+    let count = items.len();
+    let can_add = count < MAX_PROFILES;
+
+    let mut sec = div()
+        .w_full()
+        .mt(px(4.0))
+        .pt(px(6.0))
+        .border_t_1()
+        .border_color(pal.line_soft)
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .child(
+            div()
+                .px(px(9.0))
+                .pb(px(3.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(pal.muted)
+                        .child(t(lang, "Tài khoản", "Accounts")),
+                )
+                .child(
+                    div()
+                        .text_size(px(10.5))
+                        .text_color(pal.muted)
+                        .child(format!("{count}/{MAX_PROFILES}")),
+                ),
+        );
+
+    for (idx, item) in items.iter().enumerate() {
+        let is_current = item.is_current;
+        let is_running = item.is_running;
+        let unread = item.unread;
+        let can_remove = !item.is_default && !is_current && !is_running;
+        let confirming_remove =
+            can_remove && pending_delete.as_deref() == Some(item.id.as_str());
+        let dot_color = if is_running {
+            pal.green
+        } else {
+            hexa(if pal.is_dark { 0x9aa4b2 } else { 0x64748b }, 0.45)
+        };
+        let target_id = item.id.clone();
+        let target_name = item.name.clone();
+        let st_switch = store.clone();
+        let close_switch = on_close.clone();
+
+        let mut row = div()
+            .id(ElementId::Name(SharedString::from(format!(
+                "{id_prefix}-acct-{idx}"
+            ))))
+            .w_full()
+            .px(px(9.0))
+            .py(px(6.5))
+            .rounded(px(9.0))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(6.0))
+            .when(!is_current, |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(pop_hover))
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        close_switch(cx);
+                        let id_bg = target_id.clone();
+                        let name_bg = target_name.clone();
+                        let st_bg = st_switch.clone();
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            let res = spawn_bg(async move {
+                                tokio::task::spawn_blocking(move || {
+                                    profiles::activate_or_launch_profile(&id_bg)
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                            cx.update(|cx| {
+                                match res {
+                                    Ok(false) => {
+                                        st_bg.update(cx, |s, cx| {
+                                            let msg = if s.lang().is_en() {
+                                                format!("Opening {name_bg}…")
+                                            } else {
+                                                format!("Đang mở cửa sổ {name_bg}…")
+                                            };
+                                            s.show_toast(msg, false, cx);
+                                        });
+                                    }
+                                    Err(err) => {
+                                        st_bg.update(cx, |s, cx| {
+                                            s.show_toast(err, true, cx);
+                                        });
+                                    }
+                                    Ok(true) => {}
+                                }
+                            });
+                        })
+                        .detach();
+                    })
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.5))
+                    .child(
+                        div()
+                            .size(px(6.5))
+                            .rounded_full()
+                            .bg(dot_color)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(12.5))
+                            .font_weight(if is_current {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_current { pal.text } else { pal.text2 })
+                            .truncate()
+                            .child(SharedString::from(item.name.clone())),
+                    ),
+            );
+
+        if is_current {
+            row = row.child(icon(IconKind::Check, 13.0, pal.accent_fg));
+        } else if is_running {
+            let stop_id = item.id.clone();
+            let stop_name = item.name.clone();
+            let st_stop = store.clone();
+            let mut right_actions = div()
+                .flex()
+                .items_center()
+                .gap(px(5.0))
+                .flex_shrink_0();
+            if unread > 0 {
+                right_actions = right_actions.child(
+                    count_badge(badge_label(unread), pal.badge, hex(0xffffff), false)
+                        .h(px(16.0))
+                        .min_w(px(16.0))
+                        .text_size(px(9.5)),
+                );
+            }
+            right_actions = right_actions.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "{id_prefix}-acct-stop-{idx}"
+                    ))))
+                    .size(px(22.0))
+                    .rounded(px(6.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hexa(0xf05d67, if pal.is_dark { 0.20 } else { 0.13 })))
+                    .tooltip(move |w, cx| {
+                        Tooltip::new(t(
+                            lang,
+                            "Tắt tiến trình tài khoản này",
+                            "Quit this account process",
+                        ))
+                        .build(w, cx)
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        let id_bg = stop_id.clone();
+                        let name_bg = stop_name.clone();
+                        let st_bg = st_stop.clone();
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            let res = spawn_bg(async move {
+                                tokio::task::spawn_blocking(move || {
+                                    profiles::stop_running_profile(&id_bg)
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                            cx.update(|cx| match res {
+                                Ok(()) => {
+                                    refresh_profile_menu_items(st_bg.clone(), cx);
+                                    st_bg.update(cx, |s, cx| {
+                                        let msg = if s.lang().is_en() {
+                                            format!("Closed {name_bg}")
+                                        } else {
+                                            format!("Đã tắt tiến trình {name_bg}")
+                                        };
+                                        s.show_toast(msg, false, cx);
+                                    });
+                                }
+                                Err(err) => {
+                                    refresh_profile_menu_items(st_bg.clone(), cx);
+                                    st_bg.update(cx, |s, cx| {
+                                        s.show_toast(err, true, cx);
+                                    });
+                                }
+                            });
+                        })
+                        .detach();
+                    })
+                    .child(icon(IconKind::Power, 13.0, pal.danger)),
+            );
+            row = row.child(right_actions);
+        } else if can_remove {
+            let rm_id = item.id.clone();
+            let st_rm = store.clone();
+            row = row.child(
+                div()
+                    .id(ElementId::Name(SharedString::from(format!(
+                        "{id_prefix}-acct-rm-{idx}"
+                    ))))
+                    .px(px(if confirming_remove { 6.0 } else { 4.0 }))
+                    .py(px(2.0))
+                    .rounded(px(6.0))
+                    .flex_shrink_0()
+                    .cursor_pointer()
+                    .when(confirming_remove, |d| {
+                        d.bg(hexa(0xf05d67, if pal.is_dark { 0.22 } else { 0.14 }))
+                            .text_size(px(10.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.danger)
+                            .child(t(lang, "Xoá?", "Remove?"))
+                    })
+                    .when(!confirming_remove, |d| {
+                        d.hover(move |s| s.bg(hexa(0xf05d67, 0.14)))
+                            .tooltip(move |w, cx| {
+                                Tooltip::new(t(lang, "Xoá hồ sơ", "Remove profile")).build(w, cx)
+                            })
+                            .child(icon(IconKind::Trash, 12.0, pal.muted))
+                    })
+                    .on_click(move |_, _, cx| {
+                        cx.stop_propagation();
+                        if !confirming_remove {
+                            st_rm.update(cx, |s, cx| {
+                                s.profile_delete_confirm = Some(rm_id.clone());
+                                cx.notify();
+                            });
+                            return;
+                        }
+                        let id_bg = rm_id.clone();
+                        let st_bg = st_rm.clone();
+                        st_rm.update(cx, |s, cx| {
+                            s.profile_delete_confirm = None;
+                            cx.notify();
+                        });
+                        cx.spawn(async move |cx: &mut AsyncApp| {
+                            let res = spawn_bg(async move {
+                                tokio::task::spawn_blocking(move || {
+                                    profiles::remove_secondary_profile(&id_bg)
+                                })
+                                .await
+                                .map_err(|e| e.to_string())?
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                            cx.update(|cx| match res {
+                                Ok(()) => {
+                                    refresh_profile_menu_items(st_bg.clone(), cx);
+                                    st_bg.update(cx, |s, cx| {
+                                        let msg = t(
+                                            s.lang(),
+                                            "Đã xoá hồ sơ phụ",
+                                            "Removed secondary profile",
+                                        );
+                                        s.show_toast(msg, false, cx);
+                                    });
+                                }
+                                Err(err) => {
+                                    st_bg.update(cx, |s, cx| {
+                                        s.show_toast(err, true, cx);
+                                    });
+                                }
+                            });
+                        })
+                        .detach();
+                    }),
+            );
+        }
+
+        sec = sec.child(row);
+    }
+
+    if can_add {
+        let st_add = store.clone();
+        let close_add = on_close;
+        sec = sec.child(
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "{id_prefix}-add-account"
+                ))))
+                .w_full()
+                .mt(px(2.0))
+                .px(px(9.0))
+                .py(px(7.0))
+                .rounded(px(9.0))
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(pop_hover))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    close_add(cx);
+                    let st_bg = st_add.clone();
+                    cx.spawn(async move |cx: &mut AsyncApp| {
+                        let res = spawn_bg(async move {
+                            tokio::task::spawn_blocking(profiles::create_and_launch_new_profile)
+                                .await
+                                .map_err(|e| e.to_string())?
+                        })
+                        .await
+                        .unwrap_or_else(|e| Err(e.to_string()));
+                        cx.update(|cx| match res {
+                            Ok(_) => {
+                                refresh_profile_menu_items(st_bg.clone(), cx);
+                                st_bg.update(cx, |s, cx| {
+                                    let msg = t(
+                                        s.lang(),
+                                        "Đã mở cửa sổ đăng nhập tài khoản mới",
+                                        "Opened a new account sign-in window",
+                                    );
+                                    s.show_toast(msg, false, cx);
+                                });
+                            }
+                            Err(err) => {
+                                st_bg.update(cx, |s, cx| {
+                                    s.show_toast(err, true, cx);
+                                });
+                            }
+                        });
+                    })
+                    .detach();
+                })
+                .child(icon(IconKind::Plus, 14.0, pal.accent_fg))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.accent_fg)
+                        .child(t(lang, "Thêm tài khoản mới", "Add new account")),
+                ),
+        );
+    } else {
+        sec = sec.child(
+            div()
+                .w_full()
+                .mt(px(2.0))
+                .px(px(9.0))
+                .py(px(5.0))
+                .text_size(px(11.0))
+                .text_color(pal.muted)
+                .child(t(
+                    lang,
+                    "Đã đạt tối đa 3 tài khoản",
+                    "Maximum of 3 accounts reached",
+                )),
+        );
+    }
+
+    sec.into_any_element()
+}
+
+/// Popover menu Avatar trên Rail desktop (nổi ở tầng overlay gốc của `RootShell`).
+pub fn render_avatar_menu_popover(store: &Entity<AppStore>, cx: &mut App) -> Option<AnyElement> {
+    let (open, lang, pal, my_uid, me_name, avatar) = {
+        let s = store.read(cx);
+        if !s.avatar_menu_open || !s.logged_in {
+            return None;
+        }
+        let avatar = if s.me.avatar.is_empty() {
+            s.qr_avatar.clone()
+        } else {
+            s.me.avatar.clone()
+        };
+        (
+            s.avatar_menu_open,
+            s.lang(),
+            palette(&s.shell_settings.theme),
+            s.my_uid.clone(),
+            s.me.name.clone(),
+            avatar,
+        )
+    };
+    if !open {
+        return None;
+    }
+
+    let display_name = if me_name.trim().is_empty() {
+        "Zalux".to_string()
+    } else {
+        me_name.clone()
+    };
+
+    let pop_bg = if pal.is_dark {
+        hexa(0x131722, 0.97)
+    } else {
+        hexa(0xffffff, 0.98)
+    };
+    let pop_border = if pal.is_dark {
+        hexa(0xffffff, 0.12)
+    } else {
+        hexa(0x0f172a, 0.12)
+    };
+    let pop_hover = if pal.is_dark {
+        hexa(0xffffff, 0.08)
+    } else {
+        hexa(0x0f172a, 0.05)
+    };
+
+    let st_out = store.clone();
+    let st_close_rc = store.clone();
+    let on_close: Rc<dyn Fn(&mut App)> = Rc::new(move |cx: &mut App| {
+        st_close_rc.update(cx, |s, cx| {
+            s.avatar_menu_open = false;
+            s.profile_delete_confirm = None;
+            cx.notify();
+        });
+    });
+
+    let st_profile = store.clone();
+    let uid_p = my_uid;
+    let name_p = me_name;
+    let av_p = avatar;
+    let st_settings = store.clone();
+    let st_logout = store.clone();
+
+    let accounts_sec = render_accounts_menu_section(
+        store,
+        "rail-av",
+        lang,
+        pal,
+        pop_hover,
+        on_close,
+        cx,
+    );
+
+    let card = div()
+        .id("rail-avatar-popover")
+        .absolute()
+        .left(px(72.0))
+        .top(px(12.0))
+        .w(px(236.0))
+        .p(px(6.0))
+        .rounded(px(14.0))
+        .bg(pop_bg)
+        .border_1()
+        .border_color(pop_border)
+        .shadow(vec![BoxShadow {
+            color: hexa(0x000000, if pal.is_dark { 0.48 } else { 0.14 }),
+            offset: point(px(0.0), px(10.0)),
+            blur_radius: px(28.0),
+            spread_radius: px(0.0),
+            inset: false,
+        }])
+        .occlude()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down_out(move |_, _, cx| {
+            st_out.update(cx, |s, cx| {
+                s.avatar_menu_open = false;
+                s.profile_delete_confirm = None;
+                cx.notify();
+            });
+        })
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .px(px(9.0))
+                .pt(px(6.0))
+                .pb(px(8.0))
+                .mb(px(4.0))
+                .border_b_1()
+                .border_color(pal.line_soft)
+                .flex()
+                .flex_col()
+                .gap(px(1.5))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(pal.text)
+                        .truncate()
+                        .child(display_name),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(pal.green)
+                        .child(t(lang, "Đang hoạt động", "Online")),
+                ),
+        )
+        .child(
+            div()
+                .id("rail-av-profile")
+                .w_full()
+                .px(px(9.0))
+                .py(px(7.5))
+                .rounded(px(9.0))
+                .flex()
+                .items_center()
+                .gap(px(9.0))
+                .cursor_pointer()
+                .hover(move |s| s.bg(pop_hover))
+                .on_click(move |_, _, cx| {
+                    cx.stop_propagation();
+                    st_profile.update(cx, |s, cx| {
+                        s.avatar_menu_open = false;
+                        s.profile_delete_confirm = None;
+                        cx.notify();
+                    });
+                    social_actions::open_person_card(
+                        st_profile.clone(),
+                        api::GroupMember {
+                            uid: uid_p.clone(),
+                            name: name_p.clone(),
+                            avatar: av_p.clone(),
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                })
+                .child(icon(IconKind::Users, 15.0, pal.accent_fg))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(pal.text)
+                        .child(t(lang, "Thông tin cá nhân", "My profile")),
+                ),
+        )
+        .child(accounts_sec)
+        .child(
+            div()
+                .w_full()
+                .mt(px(4.0))
+                .pt(px(4.0))
+                .border_t_1()
+                .border_color(pal.line_soft)
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .id("rail-av-settings")
+                        .w_full()
+                        .px(px(9.0))
+                        .py(px(7.5))
+                        .rounded(px(9.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(pop_hover))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            st_settings.update(cx, |s, cx| {
+                                s.close_popovers();
+                                s.settings_target_tab = None;
+                                s.settings_open = true;
+                                cx.notify();
+                            });
+                        })
+                        .child(icon(IconKind::Settings, 15.0, pal.muted))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.text)
+                                .child(t(lang, "Thiết lập", "Settings")),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("rail-av-logout")
+                        .w_full()
+                        .px(px(9.0))
+                        .py(px(7.5))
+                        .rounded(px(9.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(9.0))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hexa(0xf05d67, 0.14)))
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            st_logout.update(cx, |s, cx| {
+                                s.close_popovers();
+                                s.logout_confirm = true;
+                                cx.notify();
+                            });
+                        })
+                        .child(icon(IconKind::Logout, 15.0, pal.danger))
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(pal.danger)
+                                .child(t(lang, "Đăng xuất", "Log out")),
+                        ),
+                ),
+        );
+
+    Some(card.into_any_element())
 }

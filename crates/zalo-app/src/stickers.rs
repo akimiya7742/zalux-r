@@ -744,7 +744,7 @@ fn read_item_text(db_path: &Path, key: &str) -> Option<String> {
             return Some(s);
         }
     }
-    return None;
+    None
 }
 
 /// Decode 1 lát cắt: thử UTF-16LE rồi UTF-8, lấy tiền tố JSON dài nhất.
@@ -752,7 +752,7 @@ fn decode_at(slice: &[u8]) -> Option<String> {
     // Thử UTF-16LE (byte NUL xen kẽ) rồi UTF-8.
     if slice.len() > 4 && slice[1] == 0 && slice[3] == 0 {
         let u16s: Vec<u16> = slice
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .take_while(|&c| c != 0)
             .collect();

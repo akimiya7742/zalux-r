@@ -1911,14 +1911,15 @@ impl SettingsModalView {
         let is_preset_med = cur_w == 26 && cur_h == 96 && cur_full == 64;
         let is_preset_big = cur_w == 32 && cur_h == 116 && cur_full == 80;
 
+        type ClickCb = Box<dyn Fn(&mut Window, &mut App) + 'static>;
         let stepper_row = |id_prefix: &'static str,
                            label: &'static str,
                            val_text: String,
                            ratio: f32,
                            can_dec: bool,
                            can_inc: bool,
-                           on_dec: Box<dyn Fn(&mut Window, &mut App) + 'static>,
-                           on_inc: Box<dyn Fn(&mut Window, &mut App) + 'static>|
+                           on_dec: ClickCb,
+                           on_inc: ClickCb|
          -> AnyElement {
             let pct = (ratio.clamp(0.0, 1.0) * 100.0).round();
             let id_dec = ElementId::Name(SharedString::from(format!("{id_prefix}-dec")));
@@ -4120,7 +4121,7 @@ impl SettingsModalView {
                                             .ok()
                                             .flatten();
                                             if let Some(dir) = picked {
-                                                let _ = cx.update(|cx| {
+                                                cx.update(|cx| {
                                                     apply_shell_patch(
                                                         &st,
                                                         json!({ "download_dir": dir }),

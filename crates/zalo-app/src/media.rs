@@ -205,9 +205,10 @@ impl AppCore {
         let data_dir = self.data_dir.clone();
         let tid = thread_id.to_string();
         tokio::task::spawn_blocking(move || -> Result<Value, String> {
+            type ThreadMediaRow = (String, String, String, i64, String, String);
             let rows = db.with_read(
-                |conn| -> Result<Vec<(String, String, String, i64, String, String)>, String> {
-                    let mut out: Vec<(String, String, String, i64, String, String)> = Vec::new();
+                |conn| -> Result<Vec<ThreadMediaRow>, String> {
+                    let mut out: Vec<ThreadMediaRow> = Vec::new();
                     let queries = [
                         // 1) Ảnh & Video riêng biệt — tin nhắn chữ không bao giờ đẩy video/ảnh cũ khỏi kho lưu trữ.
                         "SELECT COALESCE(msg_type,''), text, COALESCE(content,''), ts,
@@ -468,11 +469,10 @@ impl AppCore {
 
         // Ghi cache đĩa atomic (lỗi ghi đĩa không làm fail việc hiển thị ảnh).
         let tmp_out = dir.join(format!("{key}-{}.bin.tmp", nonce()));
-        if tokio::fs::write(&tmp_out, &final_bytes).await.is_ok() {
-            if tokio::fs::rename(&tmp_out, &cache_path).await.is_err() {
+        if tokio::fs::write(&tmp_out, &final_bytes).await.is_ok()
+            && tokio::fs::rename(&tmp_out, &cache_path).await.is_err() {
                 let _ = tokio::fs::remove_file(&tmp_out).await;
             }
-        }
 
         Ok(final_bytes)
     }
@@ -972,9 +972,7 @@ impl AppCore {
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if let Err(reason) = validate_media_content_type(dest_path, &ct) {
-            return Err(reason);
-        }
+        validate_media_content_type(dest_path, &ct)?;
 
         let tmp = parent.join(format!(".{}.part", nonce()));
         let file = tokio::fs::File::create(&tmp)
@@ -1037,6 +1035,7 @@ impl AppCore {
         self.migrate_legacy_downloads_with_map(None).0
     }
 
+    #[allow(clippy::type_complexity)]
     fn migrate_legacy_downloads_with_map(
         &self,
         precomputed_map: Option<&HashMap<String, (String, String)>>,
@@ -1064,7 +1063,7 @@ impl AppCore {
             }
         };
         if name_map.is_empty() {
-            return (0, precomputed_map.is_none().then(|| HashMap::new()));
+            return (0, precomputed_map.is_none().then(HashMap::new));
         }
         let files_root = self.account_files_dir();
         let now = SystemTime::now()
@@ -1191,13 +1190,13 @@ impl AppCore {
         }
 
         for (tid, mut items) in thread_samples {
-            items.sort_by(|a, b| b.0.cmp(&a.0));
+            items.sort_by_key(|a| std::cmp::Reverse(a.0));
             if let Some(row) = by_thread.get_mut(&tid) {
                 row.sample_files = items.into_iter().take(3).map(|(_, n)| n).collect();
             }
         }
         let mut threads: Vec<ThreadStorageRow> = by_thread.into_values().collect();
-        threads.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+        threads.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
 
         AccountStorageSummary {
             account_uid: uid,
@@ -1394,12 +1393,12 @@ impl AppCore {
         }
 
         for (tid, mut items) in thread_samples {
-            items.sort_by(|a, b| b.0.cmp(&a.0));
+            items.sort_by_key(|a| std::cmp::Reverse(a.0));
             if let Some(row) = by_thread.get_mut(&tid) {
                 row.sample_files = items.into_iter().take(3).map(|(_, n)| n).collect();
             }
         }
-        legacy_samples_raw.sort_by(|a, b| b.0.cmp(&a.0));
+        legacy_samples_raw.sort_by_key(|a| std::cmp::Reverse(a.0));
         let legacy_samples: Vec<String> = legacy_samples_raw
             .into_iter()
             .take(3)
@@ -1407,7 +1406,7 @@ impl AppCore {
             .collect();
 
         let mut threads: Vec<ThreadStorageRow> = by_thread.into_values().collect();
-        threads.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+        threads.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
 
         AccountStorageSummary {
             account_uid: uid,
@@ -1960,7 +1959,7 @@ impl AppCore {
                         &resp,
                     );
                 }
-                return Ok(resp);
+                Ok(resp)
             }
             _ => {
                 let file_name = source_path
@@ -3219,11 +3218,11 @@ fn parse_wav_mono16(bytes: &[u8]) -> Result<(Vec<i16>, u32), String> {
     let raw = &bytes[start..end];
     let mut mono = Vec::with_capacity(raw.len() / (2 * channels as usize));
     if channels == 1 {
-        for c in raw.chunks_exact(2) {
+        for c in raw.as_chunks::<2>().0 {
             mono.push(i16::from_le_bytes([c[0], c[1]]));
         }
     } else {
-        for c in raw.chunks_exact(4) {
+        for c in raw.as_chunks::<4>().0 {
             let l = i16::from_le_bytes([c[0], c[1]]) as i32;
             let r = i16::from_le_bytes([c[2], c[3]]) as i32;
             mono.push(((l + r) / 2) as i16);

@@ -139,6 +139,7 @@ pub enum IconKind {
     BlurGrid,
     Undo,
     Redo,
+    Power,
 }
 
 /// Trả về dữ liệu SVG tĩnh cho từng loại biểu tượng [`IconKind`].
@@ -448,6 +449,9 @@ pub fn svg_bytes(kind: IconKind) -> &'static [u8] {
         IconKind::Redo => icon_svg!(
             r#"<path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/>"#
         ),
+        IconKind::Power => icon_svg!(
+            r#"<path d="M12 2v10"/><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/>"#
+        ),
     }
 }
 
@@ -561,6 +565,7 @@ pub const fn icon_path(kind: IconKind) -> &'static str {
         IconKind::BlurGrid => "icons/blur-grid.svg",
         IconKind::Undo => "icons/undo.svg",
         IconKind::Redo => "icons/redo.svg",
+        IconKind::Power => "icons/power.svg",
     }
 }
 
@@ -673,6 +678,7 @@ fn icon_from_path(path: &str) -> Option<IconKind> {
         "icons/blur-grid.svg" => IconKind::BlurGrid,
         "icons/undo.svg" => IconKind::Undo,
         "icons/redo.svg" => IconKind::Redo,
+        "icons/power.svg" => IconKind::Power,
         _ => return None,
     })
 }

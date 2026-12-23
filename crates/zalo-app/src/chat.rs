@@ -466,7 +466,7 @@ impl AppCore {
                     (sort_ts, gid)
                 })
                 .collect();
-            g_list.sort_by(|a, b| b.0.cmp(&a.0));
+            g_list.sort_by_key(|a| std::cmp::Reverse(a.0));
             g_list.truncate(10);
             if !g_list.is_empty() {
                 let mut set = tokio::task::JoinSet::new();
@@ -912,6 +912,7 @@ impl AppCore {
     /// - Xin server đẩy lại reaction cũ (WS 610/611) và hàng đợi tin nhắn gần đây (WS 510/511,
     ///   debounce 20s — chạy ngầm không bật popup điện thoại).
     /// - Nếu là nhóm, gọi `GET /api/group/history` và cache vào SQLite.
+    ///
     /// Trả về `Ok(true)` nếu có thêm/cập nhật tin nhắn trong SQLite.
     pub async fn sync_history_remote(&self, thread_id: &str, limit: u32) -> Result<bool, String> {
         let is_group = self.is_group(thread_id);
@@ -1164,11 +1165,10 @@ impl AppCore {
         .flatten()?;
 
         let mut touched = touched_init;
-        if had_unresolved_sender && self.check_session_guard(&guard) {
-            if self.resolve_unknown_senders(Some(thread_id), 80).await > 0 {
+        if had_unresolved_sender && self.check_session_guard(&guard)
+            && self.resolve_unknown_senders(Some(thread_id), 80).await > 0 {
                 touched = true;
             }
-        }
         self.check_session_guard(&guard).then_some(touched)
     }
 
@@ -1788,6 +1788,7 @@ impl AppCore {
     /// Truy vấn server trạng thái Đã nhận / Đã xem của từng người nhận trong hội thoại:
     /// - 1-1: `POST {chat}/api/message/getStatusMsg` (opcode 12016)
     /// - Nhóm: `POST {group}/api/group/getStatusMsg` (opcode 12017)
+    ///
     /// Gộp đơn điệu vào bảng `conv_msg_status` và làm giàu tên + avatar thật.
     pub async fn get_msg_status(
         &self,
@@ -1821,7 +1822,7 @@ impl AppCore {
                                 .or_else(|| m.get("id"))
                                 .and_then(Value::as_str)
                             {
-                                if !u.is_empty() && u != "0" && u != me_uid && !ids.contains(&u.to_string()) {
+                                if !u.is_empty() && u != "0" && u != me_uid && !ids.iter().any(|i| i == u) {
                                     ids.push(u.to_string());
                                 }
                             }
@@ -2106,7 +2107,7 @@ impl AppCore {
                 json!({"react_list": react_list, "toid": thread_id}),
             )
         };
-        zalo_core::api::pc_post(&ctx, &parts.secret, &host, &path, &payload, Some(&parts.cookies))
+        zalo_core::api::pc_post(&ctx, &parts.secret, &host, path, &payload, Some(&parts.cookies))
             .await
             .map_err(|e| e.to_string())
     }
@@ -2344,6 +2345,7 @@ impl AppCore {
     /// - Text / Sticker / Link đa đích: `POST /api/message/mforward` (12440) / `/api/group/mforward` (12442)
     /// - Ảnh / Video / Tệp / GIF / Voice (hoặc chuyển tiếp đơn): `POST /api/message/forward` (11199) /
     ///   `/api/group/forward` (11818) với `MSGTYPE_FORWARD_*` đúng chuẩn (`1=FILE, 2=PHOTO, 3=VOICE, 4=GIF, 5=VIDEO, 6=CARD, 8=TEXT, 9=STICKER, 10=LINK`).
+    ///
     /// Luôn kiểm tra `error_code != 0` thay vì trả thành công giả!
     pub async fn forward_message(
         &self,
@@ -2387,7 +2389,7 @@ impl AppCore {
             }
         }
 
-        let use_single_forward = matches!(single_type, 1 | 2 | 3 | 4 | 5 | 6);
+        let use_single_forward = matches!(single_type, 1..=6);
         let mut last_resp = json!({"ok": true});
 
         if use_single_forward {
@@ -2596,6 +2598,7 @@ impl AppCore {
     /// - nhóm: `POST {groupboard}/api/board/topic/createv2`;
     /// - 1-1 (đã verify live trên web): `GET {friendboard}/api/friendboard/create`
     ///   (gỡ ghim: `multi_unpin`) với cấu trúc tham số bảng tin tương ứng.
+    ///
     /// `topic_type`/`msg_type`/`src` truyền vào để probe không cần rebuild.
     #[allow(clippy::too_many_arguments)]
     pub async fn pin_message(
@@ -3934,10 +3937,11 @@ impl AppCore {
         Ok(r)
     }
 
+    #[allow(clippy::type_complexity)]
     fn alias_cache_slot() -> &'static std::sync::Mutex<((u64, String), std::collections::HashMap<String, String>)> {
-        static ALIAS_CACHE: std::sync::OnceLock<
-            std::sync::Mutex<((u64, String), std::collections::HashMap<String, String>)>,
-        > = std::sync::OnceLock::new();
+        type AliasCacheValue = ((u64, String), std::collections::HashMap<String, String>);
+        static ALIAS_CACHE: std::sync::OnceLock<std::sync::Mutex<AliasCacheValue>> =
+            std::sync::OnceLock::new();
         ALIAS_CACHE.get_or_init(|| {
             std::sync::Mutex::new(((0, String::new()), std::collections::HashMap::new()))
         })
@@ -4246,7 +4250,7 @@ impl AppCore {
             return None;
         }
         // Link tải tệp trực tiếp (PDF/Office/Zip/Media...): giải mã tên tệp đẹp ngay lập tức.
-        if let Some(seg) = parsed.path_segments().and_then(|s| s.last()) {
+        if let Some(seg) = parsed.path_segments().and_then(|mut s| s.next_back()) {
             let low = seg.to_ascii_lowercase();
             let file_exts = [
                 ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".zip", ".rar", ".7z",
@@ -7142,7 +7146,7 @@ fn normalize_group_info_map(raw: &Value) -> std::collections::HashMap<String, Va
     ] {
         if let Some(map) = raw.pointer(pointer).and_then(Value::as_object) {
             for k in map.keys() {
-                out.insert(k.clone(), normalize_group_info(&raw, k));
+                out.insert(k.clone(), normalize_group_info(raw, k));
             }
             if !out.is_empty() {
                 return out;
@@ -8074,13 +8078,7 @@ pub(crate) fn embed_meta_in_content(
     let valid_prop = property_ext.filter(|p| !p.is_null());
     let valid_mentions: Option<Value> = mentions.and_then(|m| match m {
         Value::Array(a) if !a.is_empty() => Some(Value::Array(a.clone())),
-        Value::String(s) => serde_json::from_str::<Value>(s.trim()).ok().and_then(|v| {
-            if v.as_array().is_some_and(|a| !a.is_empty()) {
-                Some(v)
-            } else {
-                None
-            }
-        }),
+        Value::String(s) => serde_json::from_str::<Value>(s.trim()).ok().filter(|v| v.as_array().is_some_and(|a| !a.is_empty())),
         _ => None,
     });
 
@@ -8321,7 +8319,7 @@ pub(crate) fn parse_muted_ids(v: &Value, now_sec: i64) -> Vec<String> {
                     let start = parse_i64(obj.get("startTime").or_else(|| obj.get("start_time")))
                         .map(to_sec)
                         .unwrap_or(0);
-                    if dur < 0 || dur == 0 {
+                    if dur <= 0 {
                         true
                     } else if start > 0 {
                         start.saturating_add(dur) > ref_now
@@ -8548,7 +8546,7 @@ fn build_forward_payload(msg_type: &str, message: &Value) -> (&'static str, i64,
         params
             .get(k)
             .or_else(|| message.get(k))
-            .and_then(|v| val_string(v))
+            .and_then(val_string)
             .unwrap_or_default()
     };
     let action = sfield(&["action"]).to_ascii_lowercase();
@@ -8556,7 +8554,7 @@ fn build_forward_payload(msg_type: &str, message: &Value) -> (&'static str, i64,
         || matches!(kind.as_str(), "chat.contact" | "chat.vcard")
     {
         let desc: Value = serde_json::from_str(&sfield(&["description"])).unwrap_or(Value::Null);
-        let dstr = |k: &str| desc.get(k).and_then(|v| val_string(v)).unwrap_or_default();
+        let dstr = |k: &str| desc.get(k).and_then(val_string).unwrap_or_default();
         let pick = |a: String, b: String| if a.is_empty() || a == "0" { b } else { a };
         let qr = pick(dstr("qrCodeUrl"), pstr("qrCodeUrl"));
         let raw_uid = match message.get("params") {
@@ -8719,9 +8717,8 @@ fn reaction_code(emoji: &str) -> (&str, i64) {
         "👎" | "/-weak" => ("/-weak", 4),
         "😂" | ":')" => (":')", 7),
         "😮" | ":o" => (":o", 32),
-        "😢" | ":-(" | ":-(( " | ":-(((" => (":-(( ", 2),
         // Picker gửi mã không có dấu cách cuối; server canonical là `:-(( `.
-        other if other == concat!(":-", "(", "(") => (":-(( ", 2),
+        ":-(" | ":-(( " | ":-(((" | "😢" | ":-((" => (":-(( ", 2),
         "😡" | ":-h" => (":-h", 20),
         "😆" | ":>" => (":>", 0),
         "😘" | ":-*" => (":-*", 8),
@@ -8883,6 +8880,7 @@ fn thread_is_group(thread_id: &str, group_ids: &std::collections::HashSet<String
 ///     không cộng.
 /// - Kết quả được ghi ngược registry để số đếm sống qua restart và khớp giữa
 ///   các lần refresh.
+///
 /// Sắp xếp: lastTs giảm dần, rồi tên, rồi id — ổn định tuyệt đối.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_thread_sources(
@@ -10052,6 +10050,7 @@ pub(crate) async fn enrich_missing_user_names(core: &AppCore, out: &mut [Value])
 /// 3. Không mốc, có mốc đọc cục bộ nhưng tin mới đã đến sau mốc: đếm từ cache
 ///    sau mốc cục bộ, MAX với bộ đếm registry (tăng theo tin realtime).
 /// 4. Không mốc, chưa từng đọc ở máy này: bộ đếm registry.
+///
 /// Gợi ý server `paramsExt.countUnread` > 0 nâng số đếm lên giá trị của nó
 /// (MAX, không cộng — tránh đếm kép giữa registry/server/cache).
 fn resolve_unread(

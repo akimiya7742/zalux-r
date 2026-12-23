@@ -233,7 +233,10 @@ pub fn is_stranger_thread(t: &api::Thread) -> bool {
 }
 
 /// Mục hiển thị trên danh sách hội thoại sidebar (hội thoại lẻ hoặc nhóm Tin nhắn từ người lạ).
+/// Giữ `Thread` inline thay vì `Box` vì >99% phần tử là `Thread` (tối đa 1 `StrangersGroup`),
+/// tránh N lần cấp phát heap mỗi lần dựng lại sidebar.
 #[derive(Clone, PartialEq, Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum SidebarEntry {
     Thread(api::Thread),
     StrangersGroup {
@@ -266,7 +269,7 @@ pub fn build_sidebar_entries(
             .filter(|t| is_stranger_thread(t) && matches_filters(t))
             .cloned()
             .collect();
-        s_rows.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
+        s_rows.sort_by_key(|a| std::cmp::Reverse(a.last_ts));
         return s_rows.into_iter().map(SidebarEntry::Thread).collect();
     }
 
@@ -1412,12 +1415,11 @@ impl SidebarView {
                             cx.notify();
                         }
                     }
-                    "escape" => {
-                        if this.store.read(cx).search_open {
+                    "escape"
+                        if this.store.read(cx).search_open => {
                             cx.stop_propagation();
                             this.close_search(window, cx);
                         }
-                    }
                     _ => {}
                 }
             }))
@@ -4207,7 +4209,7 @@ impl SidebarView {
             .filter(|th| th.hidden)
             .cloned()
             .collect();
-        hidden_threads.sort_by(|a, b| b.last_ts.cmp(&a.last_ts));
+        hidden_threads.sort_by_key(|a| std::cmp::Reverse(a.last_ts));
         let trashed_only_count = trashed_msgs.iter().filter(|x| x.trashed).count();
         let trash_total = trashed_msgs.len() + hidden_threads.len();
         if trashed_only_count == 0 {

@@ -244,6 +244,12 @@ pub struct AppStore {
     // --- Hồ sơ & Điều hướng Rail/Sidebar ---
     pub me: api::MeProfile,
     pub person_card: Option<api::GroupMember>,
+    /// Popover menu Avatar trên Rail desktop (Hồ sơ cá nhân · Tài khoản · Thêm tài khoản mới).
+    pub avatar_menu_open: bool,
+    /// Danh sách hồ sơ đã nạp ở nền cho menu Avatar (cập nhật qua `spawn_bg`, không chặn UI).
+    pub profile_menu_items: Vec<crate::system::profiles::ProfileMenuItem>,
+    /// Mã hồ sơ đang chờ bấm xác nhận lần 2 để xoá trong menu Avatar.
+    pub profile_delete_confirm: Option<String>,
     pub rail_tab: usize,
     pub side_tab: usize,
     pub side_filter_open: bool,
@@ -537,6 +543,9 @@ impl AppStore {
             shell_settings: settings.clone(),
             me: api::MeProfile::default(),
             person_card: None,
+            avatar_menu_open: false,
+            profile_menu_items: Vec::new(),
+            profile_delete_confirm: None,
             rail_tab: 0,
             side_tab: 0,
             side_filter_open: false,
@@ -1543,6 +1552,8 @@ impl AppStore {
         self.react_for = None;
         self.react_more_open = false;
         self.side_filter_open = false;
+        self.avatar_menu_open = false;
+        self.profile_delete_confirm = None;
     }
 
     /// Kiểm tra xem có bất kỳ modal/overlay chặn toàn màn hình nào đang mở hay không

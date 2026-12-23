@@ -574,15 +574,14 @@ pub fn parse_html_to_rich_paste(raw_html: &str) -> Option<ParsedRichPaste> {
                 out_text.push_str(&prefix);
             } else if is_block && !out_text.is_empty() && !out_text.ends_with('\n') {
                 out_text.push('\n');
-            } else if tag == "td" || tag == "th" {
-                if !out_text.is_empty()
+            } else if (tag == "td" || tag == "th")
+                && !out_text.is_empty()
                     && !out_text.ends_with('\n')
                     && !out_text.ends_with('\t')
                     && !out_text.ends_with(' ')
                 {
                     out_text.push_str("  ");
                 }
-            }
 
             let mut next_style = style_stack
                 .last()
@@ -761,12 +760,12 @@ pub fn parse_markdown_to_rich_paste(raw: &str) -> Option<ParsedRichPaste> {
         let bytes = body.as_bytes();
         while i < bytes.len() {
             let rest = &body[i..];
-            let matched = if rest.starts_with("**") {
-                rest[2..].find("**").filter(|&e| e > 0).map(|e| (2, e, 1u8))
-            } else if rest.starts_with("__") {
-                rest[2..].find("__").filter(|&e| e > 0).map(|e| (2, e, 1u8))
-            } else if rest.starts_with("~~") {
-                rest[2..].find("~~").filter(|&e| e > 0).map(|e| (2, e, 2u8))
+            let matched = if let Some(after) = rest.strip_prefix("**") {
+                after.find("**").filter(|&e| e > 0).map(|e| (2, e, 1u8))
+            } else if let Some(after) = rest.strip_prefix("__") {
+                after.find("__").filter(|&e| e > 0).map(|e| (2, e, 1u8))
+            } else if let Some(after) = rest.strip_prefix("~~") {
+                after.find("~~").filter(|&e| e > 0).map(|e| (2, e, 2u8))
             } else if rest.starts_with('*') && !rest.starts_with("* ") {
                 let prev_ok = i == 0 || !body[..i].chars().last().is_some_and(char::is_alphanumeric);
                 if prev_ok {

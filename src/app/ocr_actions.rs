@@ -314,7 +314,7 @@ pub fn bgra_frame_to_rgba(raw: &[u8], width: u32, height: u32) -> Option<image::
         return None;
     }
     let mut out = image::RgbaImage::new(width, height);
-    for (dst, src) in out.pixels_mut().zip(raw.chunks_exact(4)) {
+    for (dst, src) in out.pixels_mut().zip(raw.as_chunks::<4>().0.iter()) {
         let alpha = if src[3] == 0 { 255 } else { src[3] };
         *dst = image::Rgba([src[2], src[1], src[0], alpha]);
     }

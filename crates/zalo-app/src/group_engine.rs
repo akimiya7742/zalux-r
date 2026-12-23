@@ -44,7 +44,7 @@ struct Inner {
     /// Cờ dừng vòng đời cuộc gọi cho luồng camera preview mở sớm (từ pha `calling` sang `connected`).
     call_stop: Option<Arc<AtomicBool>>,
     /// Kênh đẩy H.264 từ camera vào `GroupMediaRunner` (None lúc `calling`, gắn ngay khi SFU ready).
-    video_sink: Arc<Mutex<Option<std::sync::mpsc::SyncSender<(Vec<u8>, bool, Option<u64>)>>>>,
+    video_sink: call_video::GroupVideoSink,
     /// Kênh kích hoạt `12098 broadcast` chào lại (ngay + sau 2s) khi có thành viên mới nghe máy.
     greet_tx: Option<mpsc::UnboundedSender<()>>,
     started_ms: i64,
@@ -831,7 +831,7 @@ pub async fn start(
     let span = (0x7fffffffu64).saturating_sub(1_000_000_000);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64 ^ (d.as_secs() as u64) << 20)
+        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs() << 20)
         .unwrap_or(0);
     let call_id = 1_000_000_000 + nanos % span.max(1);
     let mut seen_ids: Vec<String> = Vec::new();
@@ -1465,6 +1465,21 @@ fn start_media(core: Arc<AppCore>, ring: GroupRing, gen: u64) {
                 MediaEvent::AudioDeviceFailed(device) => {
                     core4.emit("call-audio-device", json!({"device": device}))
                 }
+                MediaEvent::DeviceBusy {
+                    kind,
+                    device,
+                    holder_profile_id,
+                    holder_name,
+                } => core4.emit(
+                    "media-device-busy",
+                    json!({
+                        "kind": kind,
+                        "device": device,
+                        "holder_profile_id": holder_profile_id,
+                        "holder_name": holder_name,
+                        "is_group": true,
+                    }),
+                ),
                 MediaEvent::PeerEnded => {
                     let _ = hangup(&core4).await;
                     break;
@@ -1624,7 +1639,7 @@ pub async fn hangup(core: &Arc<AppCore>) -> Result<Value, String> {
         Out::Cancel(ring) => {
             glog(core, format!("HANGUP (calling) call={}", ring.call_id));
             record_group_call_badge(core, &ring, 0, "me");
-            emit_ended(core, &ring.call_id, &ring.effective_group_id());
+            emit_ended(core, &ring.call_id, ring.effective_group_id());
             let _ = group_http(core, 12437, &ring.cancel_payload()).await;
             Ok(json!({"ok": true}))
         }
@@ -1633,7 +1648,7 @@ pub async fn hangup(core: &Arc<AppCore>) -> Result<Value, String> {
             if finish.is_some() {
                 record_group_call_badge(core, &ring, duration, "me");
             }
-            emit_ended(core, &ring.call_id, &ring.effective_group_id());
+            emit_ended(core, &ring.call_id, ring.effective_group_id());
             if let Some(finish) = finish {
                 let _ = group_http(core, 12438, &ring.endcall_payload()).await;
                 let _ = group_http(core, 12446, &finish).await;
@@ -1663,7 +1678,7 @@ pub async fn decline(core: &Arc<AppCore>, call_id: &str) -> Result<Value, String
         ring
     };
     glog(core, format!("DECLINE (local dismiss) call={}", ring.call_id));
-    emit_ended(core, &ring.call_id, &ring.effective_group_id());
+    emit_ended(core, &ring.call_id, ring.effective_group_id());
     Ok(json!({"ok": true}))
 }
 
@@ -1951,69 +1966,75 @@ pub async fn set_screen_share(core: &Arc<AppCore>, on: bool) -> Result<Value, St
                     return Err(e);
                 }
             };
-            let (ss_payload, spawn_info, replaced_portal) = {
+            let lock_outcome = {
                 let mut st = core.group.lock()?;
                 st.screen_share_pending = false;
                 pending_guard.armed = false;
                 let active_call = st.media.is_some() || st.ring.is_some() || st.call.is_some();
                 if st.gen != gen || !active_call {
-                    drop(st);
+                    Err(portal_opt)
+                } else {
+                    st.cam_before_screen = st.cam_on;
+                    // Tạm dừng webcam để giải phóng video_sink cho luồng màn hình.
+                    if let Some(old_cam) = st.cam_stop.take() {
+                        old_cam.store(true, Ordering::Relaxed);
+                    }
+                    st.cam_capture_started = false;
+                    if let Some(old_scr) = st.screen_stop.take() {
+                        old_scr.store(true, Ordering::Relaxed);
+                    }
+                    let replaced_portal = std::mem::replace(&mut st.screen_portal, portal_opt);
+                    st.sharing_screen = true;
+                    st.cam_on = true;
+                    let cs = if st.media.is_some() {
+                        ACTIVE_MEDIA_CALL_STATE
+                    } else {
+                        IN_ROOM_CALL_STATE
+                    };
+                    let muted = st.muted;
+                    let cid = st
+                        .call
+                        .as_ref()
+                        .map(|c| c.ring.call_id.clone())
+                        .or_else(|| st.ring.as_ref().map(|r| r.call_id.clone()))
+                        .unwrap_or_default();
+                    if let Some(media) = st.media.as_ref() {
+                        media.set_camera_on(true);
+                        media.relay_video_control("");
+                        if let Ok(mut sink) = st.video_sink.lock() {
+                            *sink = Some(media.video_sender());
+                        }
+                    }
+                    let call_stop = st
+                        .call_stop
+                        .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
+                        .clone();
+                    let scr_stop = Arc::new(AtomicBool::new(false));
+                    st.screen_stop = Some(scr_stop.clone());
+                    let ss = if let Some(gc) = st.call.as_mut() {
+                        gc.ring.video = true;
+                        gc.set_self_media_state(muted, true, cs);
+                        Some(gc.ring.sharescreen_payload(true))
+                    } else {
+                        None
+                    };
+                    Ok((
+                        ss,
+                        (cid, st.video_sink.clone(), call_stop, scr_stop),
+                        replaced_portal,
+                    ))
+                }
+            };
+            let (ss_payload, spawn_info, replaced_portal) = match lock_outcome {
+                Ok(v) => v,
+                Err(aborted_portal) => {
                     capture.stop();
-                    if let Some(p) = portal_opt {
+                    if let Some(p) = aborted_portal {
                         p.close().await;
                     }
                     emit(core);
                     return Err("Cuộc gọi nhóm đã kết thúc".into());
                 }
-                st.cam_before_screen = st.cam_on;
-                // Tạm dừng webcam để giải phóng video_sink cho luồng màn hình.
-                if let Some(old_cam) = st.cam_stop.take() {
-                    old_cam.store(true, Ordering::Relaxed);
-                }
-                st.cam_capture_started = false;
-                if let Some(old_scr) = st.screen_stop.take() {
-                    old_scr.store(true, Ordering::Relaxed);
-                }
-                let replaced_portal = std::mem::replace(&mut st.screen_portal, portal_opt);
-                st.sharing_screen = true;
-                st.cam_on = true;
-                let cs = if st.media.is_some() {
-                    ACTIVE_MEDIA_CALL_STATE
-                } else {
-                    IN_ROOM_CALL_STATE
-                };
-                let muted = st.muted;
-                let cid = st
-                    .call
-                    .as_ref()
-                    .map(|c| c.ring.call_id.clone())
-                    .or_else(|| st.ring.as_ref().map(|r| r.call_id.clone()))
-                    .unwrap_or_default();
-                if let Some(media) = st.media.as_ref() {
-                    media.set_camera_on(true);
-                    media.relay_video_control("");
-                    if let Ok(mut sink) = st.video_sink.lock() {
-                        *sink = Some(media.video_sender());
-                    }
-                }
-                let call_stop = st
-                    .call_stop
-                    .get_or_insert_with(|| Arc::new(AtomicBool::new(false)))
-                    .clone();
-                let scr_stop = Arc::new(AtomicBool::new(false));
-                st.screen_stop = Some(scr_stop.clone());
-                let ss = if let Some(gc) = st.call.as_mut() {
-                    gc.ring.video = true;
-                    gc.set_self_media_state(muted, true, cs);
-                    Some(gc.ring.sharescreen_payload(true))
-                } else {
-                    None
-                };
-                (
-                    ss,
-                    (cid, st.video_sink.clone(), call_stop, scr_stop),
-                    replaced_portal,
-                )
             };
             if let Some(old_portal) = replaced_portal {
                 old_portal.close().await;

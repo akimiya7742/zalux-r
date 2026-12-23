@@ -116,11 +116,10 @@ impl CallPillView {
                 });
                 c_act || g_act
             });
-            if active {
-                if weak.update(cx, |_, cx| cx.notify()).is_err() {
+            if active
+                && weak.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
-            }
         })
         .detach();
 

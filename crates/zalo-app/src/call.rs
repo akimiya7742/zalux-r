@@ -77,7 +77,7 @@ pub async fn set_audio_device(
     Ok(json!({"ok": call_engine::set_audio_device(core, input, output)}))
 }
 
-pub fn list_audio_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
+pub fn list_audio_devices() -> call_engine::AudioDeviceLists {
     call_engine::list_audio_devices()
 }
 

@@ -904,7 +904,7 @@ pub fn sync_incoming_window(
         if let Ok(wh) = res {
             let should_exist = INCOMING_SHOULD_EXIST.with(|f| f.get());
             if !should_exist {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     INCOMING_PROGRAMMATIC_CLOSE.with(|f| f.set(true));
                     let _ = wh.update(cx, |_, window, _| window.remove_window());
                     INCOMING_PROGRAMMATIC_CLOSE.with(|f| f.set(false));
@@ -913,7 +913,7 @@ pub fn sync_incoming_window(
             }
             INCOMING_WIN.with(|c| *c.borrow_mut() = Some(wh));
             if let Some(latest) = INCOMING_PENDING_POPUP.with(|c| c.borrow().clone()) {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = wh.update(cx, |view, window, cx| {
                         view.set_popup(latest, window, cx);
                     });

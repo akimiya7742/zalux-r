@@ -1381,7 +1381,7 @@ fn dispatch_chat(core: &AppCore, me_uid: &str, v: &Value) {
                     if !recall_thread.is_empty() && recall_thread != "0" {
                         let is_latest = core
                             .db
-                            .latest_previews_batch(&[recall_thread.clone()])
+                            .latest_previews_batch(std::slice::from_ref(&recall_thread))
                             .get(&recall_thread)
                             .is_some_and(|(mt, _, _, _, _)| mt == "chat.undo");
                         core.emit(
@@ -1467,9 +1467,7 @@ fn dispatch_chat(core: &AppCore, me_uid: &str, v: &Value) {
             // Tuyệt đối không đánh mất `uidFrom` khi push nhóm không kèm `dName`:
             // ưu tiên tên đã biết trong DB, fallback về chính `from` để `resolve_unknown_senders`
             // giải mã sang tên + avatar thật thay vì kẹt `? Thành viên`.
-            let sender = if mine {
-                raw_dname
-            } else if !raw_dname.is_empty() {
+            let sender = if mine || !raw_dname.is_empty() {
                 raw_dname
             } else if !from.is_empty() && from != "0" {
                 core.db
@@ -2007,11 +2005,10 @@ fn parse_group_event(node: &Value) -> Option<ParsedGroupEvent> {
                                 .to_string(),
                         ),
                     };
-                    if !uid.is_empty() || !dname.is_empty() {
-                        if !update_members.iter().any(|(u, _)| !uid.is_empty() && u == &uid) {
+                    if (!uid.is_empty() || !dname.is_empty())
+                        && !update_members.iter().any(|(u, _)| !uid.is_empty() && u == &uid) {
                             update_members.push((uid, dname));
                         }
-                    }
                 }
             }
         }
@@ -2116,7 +2113,7 @@ fn parse_group_event(node: &Value) -> Option<ParsedGroupEvent> {
         .or_else(|| node.get("ts"))
         .and_then(|x| x.as_i64().or_else(|| x.as_str()?.parse().ok()))
         .filter(|&v| v > 0)
-        .unwrap_or_else(|| now_ms() as i64);
+        .unwrap_or_else(now_ms);
 
     Some(ParsedGroupEvent {
         group_id: gid,

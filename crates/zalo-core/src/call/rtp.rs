@@ -64,6 +64,7 @@ pub fn build_rtp_packet(
 /// RTCP SR `ee92e4d0 8c3137b0` → ID 13 của mọi gói media cùng frame = `92e4d0 8c3137b0`
 /// (7 byte thấp của NTP 64-bit). Bản cũ dùng token `92 xx xx` + RTP ts (90 kHz) làm mốc
 /// giây lệch nhiều giờ so với NTP thật → receiver coi frame là quá cũ và bỏ toàn bộ (ô đen).
+#[allow(clippy::too_many_arguments)]
 pub fn build_rtp_packet_video_group(
     payload_type: u8,
     marker: bool,
@@ -91,6 +92,7 @@ pub fn build_rtp_packet_video_group(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_rtp_packet_video_group_with_ntp(
     payload_type: u8,
     marker: bool,

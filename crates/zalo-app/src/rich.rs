@@ -34,6 +34,7 @@ use serde_json::{Map, Value};
 
 /// Nguồn gốc nội dung rich; quyết định UI có cần hydrate HTML hay không.
 #[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Default)]
 pub enum RichSource {
     /// Text decode từ template action-list (`msginfo.actionlist`).
     ActionText,
@@ -45,14 +46,10 @@ pub enum RichSource {
     /// Thẻ link thường (title/description/href/thumb).
     WebLink,
     /// Webcontent OA không phân loại được nhưng vẫn có nội dung decodable.
+    #[default]
     OAWebcontent,
 }
 
-impl Default for RichSource {
-    fn default() -> Self {
-        Self::OAWebcontent
-    }
-}
 
 /// Một đoạn text inline: chữ thường/đậm/nghiêng (từ `<b>`/`<i>`/highlight)
 /// và liên kết.
@@ -512,17 +509,12 @@ fn find_key_string(value: &Value, keys: &[&str], depth: usize) -> Option<String>
 pub fn is_static_asset_url(raw: &str) -> bool {
     let low = raw.trim().to_ascii_lowercase();
     let no_q = low.split('?').next().unwrap_or(&low);
-    if no_q.ends_with(".js")
+    no_q.ends_with(".js")
         || no_q.ends_with(".mjs")
         || no_q.ends_with(".css")
         || no_q.ends_with(".map")
         || no_q.contains("/static/js/")
-        || no_q.contains("/static/css/")
-        || no_q.contains("zinstant.zadn.vn/static/")
-    {
-        return true;
-    }
-    false
+        || no_q.contains("/static/css/") || no_q.contains("zinstant.zadn.vn/static/")
 }
 
 /// Chỉ giữ URL http(s) hợp lệ; mọi scheme khác (javascript:, data:, ftp:,
@@ -2398,14 +2390,14 @@ fn read_name(bytes: &[u8], pos: &mut usize) -> String {
     s.to_ascii_lowercase()
 }
 
-fn attach(stack: &mut Vec<HEl>, out: &mut Vec<HN>, el: HEl) {
+fn attach(stack: &mut [HEl], out: &mut Vec<HN>, el: HEl) {
     match stack.last_mut() {
         Some(parent) => parent.kids.push(HN::El(el)),
         None => out.push(HN::El(el)),
     }
 }
 
-fn push_text(stack: &mut Vec<HEl>, out: &mut Vec<HN>, text: &str) {
+fn push_text(stack: &mut [HEl], out: &mut Vec<HN>, text: &str) {
     let decoded = decode_entities(text);
     // Giữ node chỉ-whitespace (là dấu cách giữa các inline element); span rỗng
     // sẽ bị merge_adjacent loại sau.
@@ -3123,10 +3115,7 @@ fn looks_en_leftover(t: &str) -> bool {
     const EN_DOW: [&str; 7] = [
         "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday",
     ];
-    if EN_DOW.iter().any(|d| low.starts_with(d)) && low.contains(" at ") {
-        return true;
-    }
-    false
+    EN_DOW.iter().any(|d| low.starts_with(d)) && low.contains(" at ")
 }
 
 /// Id sticker trong slider của template chào kết bạn:
@@ -3571,11 +3560,10 @@ fn is_internal_flatbuf_token(s: &str) -> bool {
         return true;
     }
     // Bỏ version / mã tracking / định danh không khoảng trắng kiểu `261203_9k2m_tier3`, `4.3.0`, `zstyle_oa`.
-    if !t.contains(' ') {
-        if t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '=')) {
+    if !t.contains(' ')
+        && t.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '=')) {
             return true;
         }
-    }
     false
 }
 

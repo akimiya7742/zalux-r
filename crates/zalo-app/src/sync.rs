@@ -1346,7 +1346,7 @@ pub fn handle_ws_event(core: &AppCore, v: &Value) {
                     }
                 };
                 if !matched {
-                    if !matches!(status, 6 | 7 | 8 | 9 | 10) {
+                    if !matches!(status, 6..=10) {
                         release_unknown_orphan_sid(core, sid);
                     }
                     continue;
@@ -2935,7 +2935,8 @@ async fn dispatch_pending_message_chunks(
 /// - Nếu đã hết lượt retry mà vẫn kẹt: bỏ qua phần kẹt (không đánh dấu `full_synced` trong DB)
 ///   để mở khe chạy tiếp các chunk sau hoặc chốt hoàn tất các tin đã nhận.
 async fn reprepare_stalled_sessions(core: &Arc<AppCore>, mgr: &Arc<SyncManager>) -> bool {
-    let (stalled, should_finish_all): (Vec<(String, u32, usize, Vec<core_sync::SyncQuery>, bool)>, bool) = {
+    type StalledSessionItem = (String, u32, usize, Vec<core_sync::SyncQuery>, bool);
+    let (stalled, should_finish_all): (Vec<StalledSessionItem>, bool) = {
         let Ok(mut st) = mgr.lock() else {
             return false;
         };
@@ -2992,7 +2993,7 @@ async fn reprepare_stalled_sessions(core: &Arc<AppCore>, mgr: &Arc<SyncManager>)
                 let counts = sess.counts.clone();
                 let oldest = st.oldest.clone();
                 // Ghi nhận các partition đã nhận được dữ liệu để thanh tiến trình tăng trung thực.
-                for (k, _) in &round_to {
+                for k in round_to.keys() {
                     if counts.get(k).copied().unwrap_or(0) > 0 || oldest.contains_key(k) {
                         st.finished.insert(k.clone());
                     }

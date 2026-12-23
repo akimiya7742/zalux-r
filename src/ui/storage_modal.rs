@@ -267,7 +267,7 @@ impl StorageModalView {
                 crate::app::media_cache::clear_cache();
             }
 
-            let _ = cx.update(|cx| {
+            cx.update(|cx| {
                 store.update(cx, |s, cx| {
                     s.saved_files
                         .retain(|_, p| !p.trim().is_empty() && std::path::Path::new(p).exists());
@@ -311,7 +311,7 @@ impl StorageModalView {
             .ok()
             .flatten();
             if let Some(dir) = picked {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let next = window_state::update_settings(&json!({ "download_dir": dir }));
                     store.update(cx, |s, cx| {
                         s.shell_settings = next;

@@ -2000,21 +2000,16 @@ impl Db {
                     // trạng thái `chat.undo` nhưng VẪN lưu `orig_text`/`orig_content` cho kho Anti-Recall!
                     let targeted_by_recall = clean_mid.is_some_and(|m| recalled_ids.contains(m))
                         || clean_cid.is_some_and(|c| recalled_ids.contains(c));
-                    let (eff_text, eff_mtype, eff_content) = if targeted_by_recall {
-                        (
-                            "Tin nhắn đã được thu hồi",
-                            "chat.undo",
-                            build_recalled_content(&r.msg_type, &r.text, &compacted_content),
-                        )
-                    } else if is_incoming_recall {
-                        (
-                            "Tin nhắn đã được thu hồi",
-                            "chat.undo",
-                            build_recalled_content(&r.msg_type, &r.text, &compacted_content),
-                        )
-                    } else {
-                        (r.text.as_str(), r.msg_type.as_str(), compacted_content)
-                    };
+                    let (eff_text, eff_mtype, eff_content) =
+                        if targeted_by_recall || is_incoming_recall {
+                            (
+                                "Tin nhắn đã được thu hồi",
+                                "chat.undo",
+                                build_recalled_content(&r.msg_type, &r.text, &compacted_content),
+                            )
+                        } else {
+                            (r.text.as_str(), r.msg_type.as_str(), compacted_content)
+                        };
 
                     let generic_label = is_generic_media_label(eff_text);
                     let media_pfx = if generic_label {
@@ -3316,12 +3311,9 @@ fn merge_call_content(old: &str, new: &str) -> String {
                                 ))
                             })
                             .ok()?;
-                        for row in rows.flatten() {
-                            if Self::extract_call_id(&row.2).as_deref() == Some(call_id.as_str()) {
-                                return Some(row);
-                            }
-                        }
-                        None
+                        rows.flatten().find(|row| {
+                            Self::extract_call_id(&row.2).as_deref() == Some(call_id.as_str())
+                        })
                     });
                 if let Some((row_id, old_text, old_content)) = existing_call {
                     let merged = Self::merge_call_content(&old_content, content);
@@ -3953,7 +3945,7 @@ fn merge_call_content(old: &str, new: &str) -> String {
             let mut next_seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
             next_seen_ids.insert(root_msg.to_string());
             next_seen_ids.insert(root_cli.to_string());
-            let mut collected: Vec<(
+            type ReplyChainRow = (
                 String,
                 String,
                 String,
@@ -3965,7 +3957,8 @@ fn merge_call_content(old: &str, new: &str) -> String {
                 String,
                 bool,
                 bool,
-            )> = Vec::new();
+            );
+            let mut collected: Vec<ReplyChainRow> = Vec::new();
             let mut depth = 0usize;
             while !frontier.is_empty() && depth < 8 && collected.len() < 50 {
                 depth += 1;
@@ -4122,8 +4115,9 @@ fn merge_call_content(old: &str, new: &str) -> String {
             db_sender_uid: String,
         }
 
+        type HistoryBatchResult = (Vec<Value>, Vec<(i64, String)>);
         let (out, repaired_reactions) = self.with_read(
-            |conn| -> Result<(Vec<Value>, Vec<(i64, String)>), String> {
+            |conn| -> Result<HistoryBatchResult, String> {
                 let mut deleted = deleted_msg_ids_from_conn(conn, thread_id);
                 for k in &ram_deleted {
                     deleted.insert(k.clone());
@@ -4526,7 +4520,7 @@ fn merge_call_content(old: &str, new: &str) -> String {
                 }));
             };
 
-            let read_tuple = |r: &rusqlite::Row<'_>| -> rusqlite::Result<(
+            type SearchRowTuple = (
                 String,
                 String,
                 String,
@@ -4535,7 +4529,8 @@ fn merge_call_content(old: &str, new: &str) -> String {
                 String,
                 String,
                 String,
-            )> {
+            );
+            let read_tuple = |r: &rusqlite::Row<'_>| -> rusqlite::Result<SearchRowTuple> {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?.unwrap_or_default(),
@@ -4571,7 +4566,7 @@ fn merge_call_content(old: &str, new: &str) -> String {
             // 1) Đường nhanh FTS5 v2: `MATERIALIZED` chặn cứng FTS5 tối đa `fts_limit` rowid mới nhất
             //    (`ORDER BY rowid DESC LIMIT ?2`) -> luôn < 5ms kể cả với từ khoá 1 ký tự như "a".
             if let Some(ref expr) = fts_expr {
-                let fts_limit = ((cap * 5).max(250)).min(500) as i64;
+                let fts_limit = (cap * 5).clamp(250, 500) as i64;
                 let fts_sql = if tid.is_some() {
                     "WITH fts_ids AS MATERIALIZED (
                          SELECT rowid AS mid FROM messages_fts
@@ -5777,6 +5772,7 @@ fn merge_call_content(old: &str, new: &str) -> String {
     /// Cập nhật tin cuối của hội thoại trong registry. Chỉ nhận tin mới hơn
     /// (`ts >= last_ts`) để batch sync lệch thứ tự không ghi đè preview mới.
     /// `text` rỗng + ts cũ → chỉ nâng `conv_type`/mốc nếu có.
+    #[allow(clippy::too_many_arguments)]
     pub fn update_conversation_last(
         &self,
         id: &str,
@@ -5910,6 +5906,7 @@ fn merge_call_content(old: &str, new: &str) -> String {
 
     /// Gộp cả preview lẫn sender_meta tin cuối theo lô trong ĐÚNG 1 lượt truy vấn SQLite
     /// (1 lần `all_deleted_msg_ids_by_thread` + 1 câu `LIMIT 25` mỗi hội thoại thay vì 2 lượt).
+    #[allow(clippy::type_complexity)]
     pub fn latest_preview_and_sender_batch(
         &self,
         thread_ids: &[String],
@@ -8944,6 +8941,7 @@ fn collect_interrupt_handles(
     out
 }
 
+#[allow(clippy::type_complexity)]
 fn latest_preview_and_sender_from_conn_with_deleted(
     conn: &rusqlite::Connection,
     thread_id: &str,

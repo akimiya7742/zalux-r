@@ -199,18 +199,13 @@ pub fn is_user_shared_link(url: &str) -> bool {
         return false;
     }
     let path_clean = path.split('?').next().unwrap_or(path);
-    if (host.ends_with(".zdn.vn") || host.ends_with(".zadn.vn"))
-        && (path_clean.ends_with(".gif")
+    !((host.ends_with(".zdn.vn") || host.ends_with(".zadn.vn")) && (path_clean.ends_with(".gif")
             || path_clean.ends_with(".png")
             || path_clean.ends_with(".jpg")
             || path_clean.ends_with(".jpeg")
             || path_clean.ends_with(".webp")
             || path_clean.ends_with(".js")
-            || path_clean.ends_with(".css"))
-    {
-        return false;
-    }
-    true
+            || path_clean.ends_with(".css")))
 }
 
 /// Trích URL http(s) trong text tin nhắn từ mới → cũ, dedupe, giới hạn `cap`.
@@ -488,7 +483,7 @@ impl ProfileModalView {
             if let Ok(files) = picked {
                 if let Some(path) = files.into_iter().next() {
                     let st = store.clone();
-                    let _ = cx.update(|cx| {
+                    cx.update(|cx| {
                         st.update(cx, |s, cx| {
                             let l = s.lang();
                             s.show_toast(

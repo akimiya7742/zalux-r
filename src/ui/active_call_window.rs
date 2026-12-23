@@ -513,7 +513,7 @@ pub fn sync_active_call_window(
         if let Ok(wh) = res {
             let should_exist = ACTIVE_SHOULD_EXIST.with(|f| f.get());
             if !should_exist {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     ACTIVE_PROGRAMMATIC_CLOSE.with(|f| f.set(true));
                     let _ = wh.update(cx, |_, window, _| window.remove_window());
                     ACTIVE_PROGRAMMATIC_CLOSE.with(|f| f.set(false));
@@ -523,7 +523,7 @@ pub fn sync_active_call_window(
             ACTIVE_WIN.with(|c| *c.borrow_mut() = Some(wh));
             let latest = ACTIVE_LATEST_SNAP.with(|c| c.borrow().clone());
             if latest.is_active() {
-                let _ = cx.update(|cx| {
+                cx.update(|cx| {
                     let _ = wh.update(cx, |root, window, cx| {
                         if let Ok(view) = root.view().clone().downcast::<ActiveCallWindowView>() {
                             view.update(cx, |v, cx| v.set_snapshot(latest, window, cx));

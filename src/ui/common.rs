@@ -456,7 +456,7 @@ pub fn split_mentions(
             (!name.is_empty() && !m.uid.trim().is_empty()).then_some((name, m.uid.trim()))
         })
         .collect();
-    sorted_members.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    sorted_members.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
 
     let mut out = Vec::new();
     let mut plain_start = 0usize;
@@ -483,7 +483,7 @@ pub fn split_mentions(
         }
         if rest.len() >= 3 && rest.is_char_boundary(3) && rest[..3].eq_ignore_ascii_case("all") {
             let end_b = after_at + 3;
-            let all_better = matched.as_ref().map_or(true, |(m_end, _, _)| end_b > *m_end);
+            let all_better = matched.as_ref().is_none_or(|(m_end, _, _)| end_b > *m_end);
             if all_better && is_mention_boundary_after(text, end_b) {
                 matched = Some((end_b, "-1".to_string(), true));
             }

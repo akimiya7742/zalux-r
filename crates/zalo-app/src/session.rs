@@ -88,6 +88,7 @@ fn keyring_entry() -> Result<keyring::Entry, keyring::Error> {
 }
 
 /// Đọc secret bản cũ (`user="session"`) từ keyring để migrate mượt sang `master_key_v1`.
+/// Chỉ áp dụng cho hồ sơ `"default"` — hồ sơ phụ tuyệt đối không đọc khoá cũ của hồ sơ mặc định.
 fn load_legacy_secret() -> Option<String> {
     #[cfg(test)]
     {
@@ -95,6 +96,9 @@ fn load_legacy_secret() -> Option<String> {
     }
     #[cfg(not(test))]
     {
+        if !crate::profile::is_default_profile() {
+            return None;
+        }
         let entry = keyring_entry().ok()?;
         match entry.get_password() {
             Ok(s) if !s.is_empty() => Some(s),
@@ -106,6 +110,9 @@ fn load_legacy_secret() -> Option<String> {
 fn clear_legacy_secret() {
     #[cfg(not(test))]
     {
+        if !crate::profile::is_default_profile() {
+            return;
+        }
         if let Ok(e) = keyring_entry() {
             let _ = e.delete_credential();
         }
@@ -799,7 +806,7 @@ impl AppCore {
         );
         match tokio::time::timeout(Duration::from_secs(6), fut).await {
             Ok(Ok(_)) => Some(true),
-            Ok(Err(zalo_core::error::ZaloApiError::Coded { code, .. })) if code == 600 => {
+            Ok(Err(zalo_core::error::ZaloApiError::Coded { code: 600, .. })) => {
                 Some(false)
             }
             Ok(Err(zalo_core::error::ZaloApiError::Http(e)))

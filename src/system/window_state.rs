@@ -955,11 +955,10 @@ pub fn save_shell_settings(dir: &Path, settings: &ShellSettings) {
         return;
     }
     if let Ok(json) = serde_json::to_string_pretty(settings) {
-        if fs::write(&tmp, json).is_ok() {
-            if fs::rename(&tmp, &path).is_err() {
+        if fs::write(&tmp, json).is_ok()
+            && fs::rename(&tmp, &path).is_err() {
                 let _ = fs::remove_file(&tmp);
             }
-        }
     }
 }
 
@@ -1008,8 +1007,12 @@ pub fn settings() -> ShellSettings {
 }
 
 /// Đồng bộ file XDG autostart (`~/.config/autostart/zalux-r.desktop`) trên Linux.
+/// Chỉ hồ sơ mặc định quản lý mục autostart chung để tránh các hồ sơ phụ ghi đè.
 #[cfg(target_os = "linux")]
 pub fn sync_autostart(enabled: bool) {
+    if !zalo_app::profile::is_default_profile() {
+        return;
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
@@ -1051,8 +1054,12 @@ fn query_windows_autostart_enabled() -> Option<bool> {
 }
 
 /// Đồng bộ tự khởi động trên Windows qua Registry user-scope (`HKCU\...\Run`, không cần UAC).
+/// Chỉ hồ sơ mặc định quản lý mục autostart chung để tránh các hồ sơ phụ ghi đè.
 #[cfg(target_os = "windows")]
 pub fn sync_autostart(enabled: bool) {
+    if !zalo_app::profile::is_default_profile() {
+        return;
+    }
     use std::os::windows::process::CommandExt as _;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";

@@ -41,6 +41,7 @@ pub enum MediaEvent {
     PeerCamera(bool),
     GroupSpeaking { ssrc: u32, on: bool },
     MicLevel(f32),
+    AudioDeviceFailed(&'static str),
 }
 
 const GROUP_VIDEO_STATS: &[u8] = include_bytes!("group_video_stats.bin");
@@ -253,6 +254,7 @@ impl GroupMediaRunner {
             .take_speaking()
             .ok_or_else(|| "không lấy được kênh active speaker nhóm".to_string())?;
         let level_rx = audio.take_level();
+        let device_health = audio.device_health();
         let incoming = audio.incoming.clone();
         let muted = audio.muted_flag();
         let speaker_off = Arc::new(AtomicBool::new(false));
@@ -760,6 +762,9 @@ impl GroupMediaRunner {
             let event_tx = event_tx.clone();
             threads.push(std::thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
+                    for device in device_health.take_failures() {
+                        let _ = event_tx.send(MediaEvent::AudioDeviceFailed(device));
+                    }
                     match level_rx.recv_timeout(Duration::from_millis(200)) {
                         Ok(lvl) => {
                             let _ = event_tx.send(MediaEvent::MicLevel(lvl));

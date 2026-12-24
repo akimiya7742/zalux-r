@@ -1462,6 +1462,9 @@ fn start_media(core: Arc<AppCore>, ring: GroupRing, gen: u64) {
                     json!({"ssrc": ssrc, "on": on}),
                 ),
                 MediaEvent::MicLevel(level) => core4.emit("group-call-level", json!({"level": level})),
+                MediaEvent::AudioDeviceFailed(device) => {
+                    core4.emit("call-audio-device", json!({"device": device}))
+                }
                 MediaEvent::PeerEnded => {
                     let _ = hangup(&core4).await;
                     break;

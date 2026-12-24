@@ -48,6 +48,7 @@ jobs:
         run: |
           cargo check
           cargo test -p zalo-app
+          cargo test -p zalo-media --lib
           cargo test
           cargo test --manifest-path crates/xim-ctext-patch/Cargo.toml
           cargo clippy --bin zalux-r -- -D clippy::correctness -D clippy::let_underscore_future

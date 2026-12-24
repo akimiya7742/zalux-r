@@ -8,5 +8,6 @@ license = "GPL-3.0-only"
 [dependencies]
 opus = "0.4"
 cpal = "0.18"
+nnnoiseless = { version = "0.5.2", default-features = false }
 thiserror = "2"
 libc = "0.2"

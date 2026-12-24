@@ -446,6 +446,20 @@ pub fn handle_event(store: &Entity<AppStore>, ev: &str, payload: Value, cx: &mut
                 }
             });
         }
+        "call-audio-device" => {
+            let msg = match payload.get("device").and_then(|x| x.as_str()) {
+                Some("mic") => crate::i18n::tr(
+                    "Không dùng được micro. Người bên kia sẽ không nghe thấy bạn.",
+                    "Microphone unavailable. The other side cannot hear you.",
+                ),
+                Some("speaker") => crate::i18n::tr(
+                    "Không dùng được loa. Bạn sẽ không nghe thấy cuộc gọi.",
+                    "Speaker unavailable. You will not hear the call.",
+                ),
+                _ => return,
+            };
+            store.update(cx, |s, cx| s.show_toast(msg, true, cx));
+        }
         "group-call-state" => handle_group_call_state(store, payload, cx),
         "group-call-video" => {
             // `ActiveCallWindowView` đã tự poll khung hình live 30-60Hz độc lập;
@@ -1052,7 +1066,11 @@ fn handle_call_state(store: &Entity<AppStore>, payload: Value, cx: &mut App) {
     if state == "incoming" {
         system::sound::start_ringtone_loop();
     } else {
-        system::sound::stop_ringtone_loop();
+        if matches!(state, "calling" | "ringing") {
+            system::sound::start_ringback_loop();
+        } else {
+            system::sound::stop_ringtone_loop();
+        }
         system::notification::close_incoming_call_notification();
     }
 
@@ -1369,7 +1387,11 @@ fn handle_group_call_state(store: &Entity<AppStore>, payload: Value, cx: &mut Ap
     if state == "incoming" {
         system::sound::start_ringtone_loop();
     } else {
-        system::sound::stop_ringtone_loop();
+        if matches!(state.as_str(), "calling" | "ringing") {
+            system::sound::start_ringback_loop();
+        } else {
+            system::sound::stop_ringtone_loop();
+        }
         system::notification::close_incoming_call_notification();
     }
     let mut g = GroupUi {

@@ -149,6 +149,8 @@ debug = false
 
 # Các crate xử lý nặng lúc chạy (mã hoá, băm PIN Argon2id, giải mã ảnh/nén) giữ tối ưu cao
 # để app dev không bị giật và Argon2id không chậm bất thường.
+[profile.dev.package.nnnoiseless]
+opt-level = 3
 [profile.dev.package.argon2]
 opt-level = 3
 [profile.dev.package.blake2]

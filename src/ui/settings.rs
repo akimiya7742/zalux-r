@@ -1,6 +1,7 @@
 //! Hộp thoại Thiết lập Zalux trên GPUI (7 tab responsive:
 //! Chung · Chụp & OCR · Phím tắt · Riêng tư · Âm thanh · Phản hồi · Hệ thống) + modal Đồng bộ lịch sử.
 
+mod audio_call;
 mod capture_ocr;
 mod font_picker;
 mod hotkeys;
@@ -62,11 +63,11 @@ impl SettingsTab {
     fn all() -> [Self; 7] {
         [
             Self::General,
-            Self::CaptureOcr,
-            Self::Hotkeys,
             Self::Privacy,
-            Self::Sound,
+            Self::CaptureOcr,
             Self::QuickReply,
+            Self::Sound,
+            Self::Hotkeys,
             Self::System,
         ]
     }
@@ -87,8 +88,8 @@ impl SettingsTab {
         match self {
             Self::General => t(lang, "Chung", "General"),
             Self::Privacy => t(lang, "Riêng tư", "Privacy"),
-            Self::Sound => t(lang, "Âm thanh", "Sound"),
-            Self::QuickReply => t(lang, "Phản hồi", "Quick Reply"),
+            Self::Sound => t(lang, "Âm thanh & Cuộc gọi", "Audio & Calls"),
+            Self::QuickReply => t(lang, "Phản hồi nhanh", "Quick Reply"),
             Self::System => t(lang, "Hệ thống", "System"),
             Self::CaptureOcr => t(lang, "Chụp & OCR", "Capture & OCR"),
             Self::Hotkeys => t(lang, "Phím tắt", "Shortcuts"),
@@ -131,8 +132,8 @@ impl SettingsTab {
             ),
             Self::Sound => t(
                 lang,
-                "Nhạc chuông và âm báo tin nhắn",
-                "Ringtones and message sounds",
+                "Thiết bị gọi, lọc ồn micro, webcam và nhạc chuông",
+                "Call devices, mic noise suppression, webcam & ringtones",
             ),
             Self::QuickReply => t(
                 lang,
@@ -1142,6 +1143,8 @@ pub struct SettingsModalView {
     oled_reveal: ToggleMotion,
     oled_switch: ToggleMotion,
     sound_sub: usize, // 0 = Nhạc chuông, 1 = Thông báo
+    audio_call_section: usize, // 0 = Thiết bị & Cuộc gọi, 1 = Nhạc chuông & Thông báo
+    audio_call: audio_call::AudioCallState,
     playing_file: Option<String>,
     playing_seq: u64,
     pin_input: Entity<InputState>,
@@ -1174,6 +1177,8 @@ pub struct SettingsModalView {
     body_scroll: ScrollHandle,
     sound_ring_scroll: ScrollHandle,
     sound_noti_scroll: ScrollHandle,
+    /// Cần tự cuộn tới đúng dòng Nhạc chuông / Thông báo đang dùng khi vừa vào mục này.
+    sound_focus_pending: bool,
     release_notes_scroll: ScrollHandle,
     /// Đang ghi tổ hợp phím mới cho hành động này (Live Key Recorder, S5).
     recording_hotkey: Option<HotkeyAction>,
@@ -1223,6 +1228,13 @@ impl SettingsModalView {
 
         let mut subs = Vec::new();
         subs.push(cx.observe(&store, |this, store, cx| {
+            let stop_audio_tests = {
+                let s = store.read(cx);
+                !s.settings_open || s.call_state.is_some() || s.group_call.is_some()
+            };
+            if stop_audio_tests {
+                this.audio_call.stop_all_tests();
+            }
             if !store.read(cx).settings_open {
                 if this.playing_file.is_some() {
                     sound::stop_preview();
@@ -1248,6 +1260,7 @@ impl SettingsModalView {
                 this.primary_hex_open = false;
                 this.recording_hotkey = None;
                 this.hotkey_conflict = None;
+                this.sound_focus_pending = true;
             }
             cx.notify();
         }));
@@ -1295,6 +1308,8 @@ impl SettingsModalView {
             oled_reveal: ToggleMotion::default(),
             oled_switch: ToggleMotion::default(),
             sound_sub: 0,
+            audio_call_section: 0,
+            audio_call: Default::default(),
             playing_file: None,
             playing_seq: 0,
             pin_input,
@@ -1327,6 +1342,7 @@ impl SettingsModalView {
             body_scroll: ScrollHandle::new(),
             sound_ring_scroll: ScrollHandle::new(),
             sound_noti_scroll: ScrollHandle::new(),
+            sound_focus_pending: true,
             release_notes_scroll: ScrollHandle::new(),
             recording_hotkey: None,
             hotkey_conflict: None,
@@ -1464,6 +1480,11 @@ impl SettingsModalView {
 
     /// Đóng lớp popup con trên cùng khi nhấn `Escape`; trả về `true` nếu đã tiêu thụ phím.
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.audio_call.open_dropdown.is_some() {
+            self.audio_call.open_dropdown = None;
+            cx.notify();
+            return true;
+        }
         if self.recording_hotkey.is_some() {
             self.cancel_hotkey_recording(cx);
             return true;
@@ -1519,6 +1540,8 @@ impl SettingsModalView {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
+        self.audio_call.stop_all_tests();
+        self.audio_call.release_bg_thumbs();
         sound::stop_preview();
         self.playing_file = None;
         self.editing_qr_idx = None;
@@ -1572,6 +1595,9 @@ impl SettingsModalView {
     }
 
     fn select_tab(&mut self, tab: SettingsTab, cx: &mut Context<Self>) {
+        if self.tab == SettingsTab::Sound && tab != SettingsTab::Sound {
+            self.audio_call.stop_all_tests();
+        }
         if tab != SettingsTab::Sound && self.playing_file.is_some() {
             sound::stop_preview();
             self.playing_file = None;
@@ -1593,6 +1619,10 @@ impl SettingsModalView {
         }
         if tab == SettingsTab::Privacy {
             self.load_account_display_seen(false, cx);
+        }
+        if tab == SettingsTab::Sound {
+            self.sound_focus_pending = true;
+            self.refresh_audio_call_devices(cx);
         }
         if matches!(tab, SettingsTab::CaptureOcr | SettingsTab::Hotkeys) {
             self.refresh_hotkey_probes(cx);
@@ -4848,7 +4878,7 @@ impl SettingsModalView {
     }
 
 #[allow(clippy::too_many_arguments)]
-    fn sound_list_column(
+    fn sound_list_rows(
         &self,
         sub: usize,
         list: Vec<sound::SoundItem>,
@@ -4857,8 +4887,8 @@ impl SettingsModalView {
         lang: Lang,
         pal: Palette,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut list_col = div().w_full().flex().flex_col().gap(px(6.0));
+    ) -> Vec<AnyElement> {
+        let mut rows = Vec::with_capacity(list.len());
         for (idx, item) in list.into_iter().enumerate() {
             let is_selected = current_file == item.file;
             let preview_file = if item.file.is_empty() {
@@ -4878,11 +4908,11 @@ impl SettingsModalView {
             });
 
             let (row_bg, row_border) = if is_playing {
-                (pal.accent_soft, hexa(pal.accent_rgb, 0.45))
+                (pal.accent_soft, hexa(pal.accent_rgb, 0.55))
             } else if is_selected {
                 (
-                    hexa(0x22c55e, if pal.is_dark { 0.08 } else { 0.06 }),
-                    hexa(0x22c55e, 0.34),
+                    hexa(0x22c55e, if pal.is_dark { 0.16 } else { 0.11 }),
+                    hexa(0x22c55e, 0.62),
                 )
             } else {
                 (pal.surface, pal.border)
@@ -4893,14 +4923,15 @@ impl SettingsModalView {
                     .px(px(10.0))
                     .py(px(4.0))
                     .rounded_full()
-                    .bg(hexa(0x22c55e, if pal.is_dark { 0.16 } else { 0.12 }))
+                    .bg(hexa(0x22c55e, if pal.is_dark { 0.22 } else { 0.16 }))
                     .border_1()
-                    .border_color(hexa(0x22c55e, 0.34))
+                    .border_color(hexa(0x22c55e, 0.55))
                     .flex()
                     .items_center()
                     .gap(px(4.0))
+                    .flex_shrink_0()
                     .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
+                    .font_weight(FontWeight::BOLD)
                     .text_color(pal.green)
                     .child(icon(IconKind::Check, 11.5, pal.green))
                     .child(t(lang, "Đang dùng", "In use"))
@@ -4916,6 +4947,7 @@ impl SettingsModalView {
                     .bg(pal.surface2)
                     .border_1()
                     .border_color(pal.border)
+                    .flex_shrink_0()
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(pal.text2)
@@ -4945,6 +4977,16 @@ impl SettingsModalView {
                 .flex()
                 .items_center()
                 .gap(px(10.0))
+                .when(is_selected, |d| {
+                    d.child(
+                        div()
+                            .w(px(3.5))
+                            .h(px(22.0))
+                            .rounded_full()
+                            .bg(pal.green)
+                            .flex_shrink_0(),
+                    )
+                })
                 .child(
                     div()
                         .id(ElementId::Name(SharedString::from(format!(
@@ -5012,9 +5054,14 @@ impl SettingsModalView {
                 );
             }
 
-            list_col = list_col.child(row.child(right_el));
+            rows.push(row.child(right_el).into_any_element());
         }
-        list_col.into_any_element()
+        rows
+    }
+
+    pub(super) fn trigger_sound_focus_scroll(&mut self, cx: &mut Context<Self>) {
+        self.sound_focus_pending = true;
+        cx.notify();
     }
 
     // -----------------------------------------------------------------------
@@ -5029,6 +5076,16 @@ impl SettingsModalView {
         is_wide: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if self.audio_call_section == 0 {
+            return div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(self.audio_call_segmented(lang, pal, cx))
+                .child(self.render_audio_call_section(lang, cfg, pal, is_wide, cx))
+                .into_any_element();
+        }
         let dir = sound::sounds_dir();
         let entries = sound::list_dir_names(&dir);
         let mut ringtones = sound::list_by_prefix(&entries, "ringtone-");
@@ -5051,7 +5108,64 @@ impl SettingsModalView {
         }
         let ring_count = ringtones.len();
         let noti_count = notis.len();
+        let effective_ringtone = resolve_effective_sound_file(&cfg.ringtone, &ringtones, "");
+        let resolved_noti_fallback = sound::resolve_notification_sound(&dir, cfg)
+            .and_then(|p| p.file_name().map(|f| f.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        let effective_noti =
+            resolve_effective_sound_file(&cfg.noti_sound, &notis, &resolved_noti_fallback);
+        let active_ring_idx = ringtones
+            .iter()
+            .position(|i| i.file == effective_ringtone)
+            .unwrap_or(0);
+        let active_noti_idx = notis
+            .iter()
+            .position(|i| i.file == effective_noti)
+            .unwrap_or(0);
+        let active_ring_name = ringtones
+            .get(active_ring_idx)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
+        let active_noti_name = notis
+            .get(active_noti_idx)
+            .map(|i| i.name.clone())
+            .unwrap_or_default();
         let sub = self.sound_sub;
+
+        // Khi vừa mở phân mục Nhạc chuông & Thông báo (hoặc đổi sub-tab), tự cuộn ngay
+        // tới đúng dòng đang chọn sau 1 nhịp layout để người dùng thấy rõ ngay lập tức.
+        if self.sound_focus_pending {
+            let ring_h = self.sound_ring_scroll.clone();
+            let noti_h = self.sound_noti_scroll.clone();
+            let body_h = self.body_scroll.clone();
+            let narrow_idx = if sub == 0 {
+                active_ring_idx
+            } else {
+                active_noti_idx
+            };
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(24))
+                    .await;
+                let _ = this.update(cx, |view, cx| {
+                    if !view.sound_focus_pending {
+                        return;
+                    }
+                    view.sound_focus_pending = false;
+                    if view.tab == SettingsTab::Sound && view.audio_call_section == 1 {
+                        if is_wide {
+                            ring_h.scroll_to_item(active_ring_idx);
+                            noti_h.scroll_to_item(active_noti_idx);
+                        } else {
+                            let target_y = -((narrow_idx as f32 * 52.0).max(0.0));
+                            body_h.set_offset(gpui::point(px(0.0), px(target_y)));
+                        }
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
 
         let st_sound_master = self.store.clone();
         let master_toggle = toggle_row(
@@ -5076,19 +5190,19 @@ impl SettingsModalView {
         );
 
         if is_wide {
-            let ring_col = self.sound_list_column(
+            let ring_rows = self.sound_list_rows(
                 0,
                 ringtones,
-                cfg.ringtone.clone(),
+                effective_ringtone.clone(),
                 &dir,
                 lang,
                 pal,
                 cx,
             );
-            let noti_col = self.sound_list_column(
+            let noti_rows = self.sound_list_rows(
                 1,
                 notis,
-                cfg.noti_sound.clone(),
+                effective_noti.clone(),
                 &dir,
                 lang,
                 pal,
@@ -5101,6 +5215,12 @@ impl SettingsModalView {
                 .flex()
                 .flex_col()
                 .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .w_full()
+                        .child(self.audio_call_segmented(lang, pal, cx)),
+                )
                 .child(div().flex_shrink_0().w_full().child(master_toggle))
                 .child(
                     div()
@@ -5124,15 +5244,29 @@ impl SettingsModalView {
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap(px(6.0))
                                         .child(section_title(
                                             t(lang, "Nhạc chuông", "Ringtones"),
                                             pal,
                                         ))
-                                        .child(pill_badge(
-                                            ring_count.to_string(),
-                                            pal.surface3,
-                                            pal.muted,
-                                        )),
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .when(!active_ring_name.is_empty(), |d| {
+                                                    d.child(pill_badge(
+                                                        active_ring_name.clone(),
+                                                        hexa(0x22c55e, if pal.is_dark { 0.18 } else { 0.12 }),
+                                                        pal.green,
+                                                    ))
+                                                })
+                                                .child(pill_badge(
+                                                    ring_count.to_string(),
+                                                    pal.surface3,
+                                                    pal.muted,
+                                                )),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -5153,7 +5287,10 @@ impl SettingsModalView {
                                                 .track_scroll(&self.sound_ring_scroll)
                                                 .pr(px(8.0))
                                                 .pb(px(6.0))
-                                                .child(ring_col),
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(6.0))
+                                                .children(ring_rows),
                                         )
                                         .child(vertical_scrollbar(
                                             "set-sound-ring-scrollbar",
@@ -5176,15 +5313,29 @@ impl SettingsModalView {
                                         .flex()
                                         .items_center()
                                         .justify_between()
+                                        .gap(px(6.0))
                                         .child(section_title(
                                             t(lang, "Âm thanh thông báo", "Notification sounds"),
                                             pal,
                                         ))
-                                        .child(pill_badge(
-                                            noti_count.to_string(),
-                                            pal.surface3,
-                                            pal.muted,
-                                        )),
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.0))
+                                                .when(!active_noti_name.is_empty(), |d| {
+                                                    d.child(pill_badge(
+                                                        active_noti_name.clone(),
+                                                        hexa(0x22c55e, if pal.is_dark { 0.18 } else { 0.12 }),
+                                                        pal.green,
+                                                    ))
+                                                })
+                                                .child(pill_badge(
+                                                    noti_count.to_string(),
+                                                    pal.surface3,
+                                                    pal.muted,
+                                                )),
+                                        ),
                                 )
                                 .child(
                                     div()
@@ -5205,7 +5356,10 @@ impl SettingsModalView {
                                                 .track_scroll(&self.sound_noti_scroll)
                                                 .pr(px(8.0))
                                                 .pb(px(6.0))
-                                                .child(noti_col),
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(6.0))
+                                                .children(noti_rows),
                                         )
                                         .child(vertical_scrollbar(
                                             "set-sound-noti-scrollbar",
@@ -5220,28 +5374,37 @@ impl SettingsModalView {
 
         let list = if sub == 0 { ringtones } else { notis };
         let current_file = if sub == 0 {
-            cfg.ringtone.clone()
+            effective_ringtone
         } else {
-            cfg.noti_sound.clone()
+            effective_noti
         };
         let on_sub0 = cx.listener(|this, _, _, cx| {
             sound::stop_preview();
             this.playing_file = None;
             this.sound_sub = 0;
+            this.sound_focus_pending = true;
             cx.notify();
         });
         let on_sub1 = cx.listener(|this, _, _, cx| {
             sound::stop_preview();
             this.playing_file = None;
             this.sound_sub = 1;
+            this.sound_focus_pending = true;
             cx.notify();
         });
-        let list_col = self.sound_list_column(sub, list, current_file, &dir, lang, pal, cx);
+        let list_rows = self.sound_list_rows(sub, list, current_file, &dir, lang, pal, cx);
+        let list_col = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(list_rows);
 
         div()
             .flex()
             .flex_col()
             .gap(px(10.0))
+            .child(self.audio_call_segmented(lang, pal, cx))
             .child(master_toggle)
             // 2 sub-tabs: Nhạc chuông / Thông báo
             .child(
@@ -7337,6 +7500,7 @@ impl SettingsModalView {
 
 impl Render for SettingsModalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.audio_call.flush_stale_images(window);
         let (is_open, target_tab, lang, cfg, hidden_pin_count, update_state) = {
             let s = self.store.read(cx);
             (
@@ -7349,6 +7513,11 @@ impl Render for SettingsModalView {
             )
         };
         if !is_open {
+            if self.was_open {
+                self.audio_call.stop_all_tests();
+                self.audio_call.release_bg_thumbs();
+                self.audio_call.flush_stale_images(window);
+            }
             self.was_open = false;
             return div().into_any_element();
         }
@@ -7369,6 +7538,12 @@ impl Render for SettingsModalView {
             }
             if self.tab == SettingsTab::Privacy {
                 self.load_account_display_seen(false, cx);
+            }
+            if self.tab == SettingsTab::Sound
+                && !self.audio_call.devices_loaded
+                && !self.audio_call.devices_loading
+            {
+                self.refresh_audio_call_devices(cx);
             }
             if matches!(self.tab, SettingsTab::CaptureOcr | SettingsTab::Hotkeys) {
                 self.refresh_hotkey_probes(cx);
@@ -7542,10 +7717,10 @@ impl Render for SettingsModalView {
             };
             let mut tab_el = div()
                 .id(tab_item.id())
-                .flex_1()
-                .min_w(px(84.0))
+                .flex_auto()
+                .flex_shrink_0()
                 .py(px(6.5))
-                .px(px(4.0))
+                .px(px(10.0))
                 .rounded(px(8.5))
                 .bg(pill_bg)
                 .border_1()
@@ -7562,7 +7737,6 @@ impl Render for SettingsModalView {
                 })
                 .text_color(pill_fg)
                 .whitespace_nowrap()
-                .truncate()
                 .cursor_pointer()
                 .hover(move |s| {
                     if is_active {
@@ -7658,7 +7832,8 @@ impl Render for SettingsModalView {
 
         let body_px = if is_wide { 22.0 } else if is_medium { 18.0 } else { 16.0 };
         let body_py = if is_wide { 16.0 } else { 6.0 };
-        let sound_wide_dual = is_wide && self.tab == SettingsTab::Sound;
+        let sound_wide_dual =
+            is_wide && self.tab == SettingsTab::Sound && self.audio_call_section == 1;
         let body_el = if sound_wide_dual {
             div()
                 .relative()
@@ -7732,8 +7907,8 @@ impl Render for SettingsModalView {
                 .child(tab_bar)
                 .child(body_el);
         } else {
-            // Left Category Rail (216px Wide / 176px Medium) + Right Stage.
-            let rail_w = if is_wide { 216.0 } else { 176.0 };
+            // Left Category Rail (224px Wide / 196px Medium) + Right Stage.
+            let rail_w = if is_wide { 224.0 } else { 196.0 };
             let mut nav_col = div()
                 .px(px(10.0))
                 .py(px(10.0))
@@ -8391,6 +8566,28 @@ pub fn render_sync_modal(
     )
 }
 
+/// Xác định tên file âm thanh đang thực sự có hiệu lực trong danh sách hiển thị
+/// để luôn focus đúng 1 mục "Đang dùng" (kể cả khi `saved` đang rỗng mặc định).
+fn resolve_effective_sound_file(
+    saved: &str,
+    items: &[sound::SoundItem],
+    fallback: &str,
+) -> String {
+    if items.iter().any(|i| i.file == saved) {
+        return saved.to_string();
+    }
+    if !fallback.is_empty() && items.iter().any(|i| i.file == fallback) {
+        return fallback.to_string();
+    }
+    items.first().map(|i| i.file.clone()).unwrap_or_default()
+}
+
+impl Drop for SettingsModalView {
+    fn drop(&mut self) {
+        self.audio_call.stop_all_tests();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8482,5 +8679,43 @@ mod tests {
         );
         assert_eq!(strip_ordered_list_prefix("- bullet"), None);
         assert_eq!(strip_ordered_list_prefix("1) no dot"), None);
+    }
+
+    #[test]
+    fn settings_tabs_order_and_effective_sound_selection() {
+        assert_eq!(
+            SettingsTab::all(),
+            [
+                SettingsTab::General,
+                SettingsTab::Privacy,
+                SettingsTab::CaptureOcr,
+                SettingsTab::QuickReply,
+                SettingsTab::Sound,
+                SettingsTab::Hotkeys,
+                SettingsTab::System,
+            ]
+        );
+        let items = vec![
+            sound::SoundItem {
+                file: "noti-bells.mp3".into(),
+                name: "Bells".into(),
+            },
+            sound::SoundItem {
+                file: "noti-pop.mp3".into(),
+                name: "Pop".into(),
+            },
+        ];
+        assert_eq!(
+            resolve_effective_sound_file("", &items, "noti-pop.mp3"),
+            "noti-pop.mp3"
+        );
+        assert_eq!(
+            resolve_effective_sound_file("noti-bells.mp3", &items, "noti-pop.mp3"),
+            "noti-bells.mp3"
+        );
+        assert_eq!(
+            resolve_effective_sound_file("missing.mp3", &items, ""),
+            "noti-bells.mp3"
+        );
     }
 }

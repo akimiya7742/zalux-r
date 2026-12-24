@@ -25,7 +25,6 @@ use crate::i18n::{Lang, t};
 use crate::reaction::{
     can_send_reaction, my_reaction, norm_icon, reaction_people, reaction_preview, reaction_total,
 };
-use crate::ui::icons::{IconKind, icon};
 use crate::ui::theme::{Palette, hex, hexa};
 
 // ---------------------------------------------------------------------------
@@ -157,6 +156,48 @@ pub fn render_reaction_glyph_for_store(
     render_fallback_unicode_glyph(norm, size_px)
 }
 
+/// Dựng bản giảm bão hoà màu (~86%, giữ nguyên toàn bộ chi tiết & khối 3D gốc) của đúng emoji
+/// mặc định cho nút thả cảm xúc nhanh: nhìn biết ngay biểu tượng sẽ gửi mà vẫn phân biệt nhẹ nhàng
+/// với pill cảm xúc đã thả có màu rực rỡ.
+pub fn render_monochrome_reaction_glyph_for_store(
+    store: &Entity<AppStore>,
+    code: &str,
+    size_px: f32,
+    is_dark: bool,
+    cx: &mut App,
+) -> AnyElement {
+    let norm = norm_icon(code);
+    if let Some(pos) = resolve_reaction_sprite_pos(norm) {
+        if let Some(cell) =
+            crate::ui::common::request_monochrome_emoji_for_store(store, &pos, is_dark, cx)
+        {
+            return div()
+                .size(px(size_px))
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .opacity(0.86)
+                .child(
+                    img(ImageSource::Render(cell))
+                        .size(px(size_px))
+                        .object_fit(ObjectFit::Contain),
+                )
+                .into_any_element();
+        }
+        return div()
+            .size(px(size_px))
+            .rounded_full()
+            .bg(crate::ui::theme::hexa(0x94a3b8, 0.14))
+            .flex_shrink_0()
+            .into_any_element();
+    }
+    div()
+        .opacity(0.6)
+        .child(render_fallback_unicode_glyph(norm, size_px))
+        .into_any_element()
+}
+
 /// Dựng 1 biểu tượng cảm xúc không chặn UI (chỉ đọc RAM cache `get_cached_emoji_cell`, fallback Unicode).
 #[allow(dead_code)]
 pub fn render_reaction_glyph(code: &str, size_px: f32) -> AnyElement {
@@ -282,8 +323,9 @@ pub fn render_reaction_pills(
         (qc, mine_rx)
     };
 
+    let quick_size = if large { 30.0 } else { 25.0 };
     let previews = reaction_preview(msg, 3);
-    let mut row = div().flex().items_center().gap(px(4.0));
+    let mut row = div().h(px(quick_size)).flex().items_center().gap(px(4.0));
 
     if total > 0 {
         let st_detail = store.clone();
@@ -425,32 +467,28 @@ pub fn render_reaction_pills(
         row = row.child(anim_pill);
     }
 
-    if can_react {
+    // Nút thả cảm xúc nhanh chỉ hiện khi rê chuột vào tin nhắn (hoặc trong lightbox) kể cả khi
+    // tin nhắn đã có reaction, và luôn dùng biểu tượng đơn sắc đồng nhất để tránh nhầm với pill đã thả.
+    if can_react && (is_hovered || large) {
         let st_quick = store.clone();
         let st_ctx = store.clone();
         let btn_id = ElementId::Name(SharedString::from(format!("rx-quick-{msg_idx}")));
-        let btn_bg = if has_my_react {
-            pal.accent_soft
-        } else if pal.is_dark {
+        let btn_bg = if pal.is_dark {
             pal.surface2
         } else {
             hex(0xffffff)
         };
         let btn_hover = pal.surface3;
-        let btn_border = if has_my_react {
-            pal.accent2
-        } else {
-            pal.border_strong
-        };
+        let btn_border = pal.border_strong;
 
-        let quick_size = if large { 30.0 } else { 23.0 };
-        let quick_glyph = if large { 17.0 } else { 13.5 };
-        // A colored glyph reads as "already reacted", so stay neutral until the user reacts.
-        let quick_icon = if has_my_react {
-            render_reaction_glyph_for_store(store, &quick_code, quick_glyph, cx)
-        } else {
-            icon(IconKind::Smile, quick_glyph, pal.muted)
-        };
+        let quick_glyph = if large { 21.0 } else { 17.5 };
+        let quick_icon = render_monochrome_reaction_glyph_for_store(
+            store,
+            &quick_code,
+            quick_glyph,
+            pal.is_dark,
+            cx,
+        );
         let quick_btn = div()
             .id(btn_id)
             .size(px(quick_size))

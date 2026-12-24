@@ -1000,7 +1000,138 @@ pub fn request_emoji_cell(
         let _permit = sem.acquire().await.ok();
         let decoded = tokio::task::spawn_blocking(move || {
             let png = api::emoji_cell_png_for_pos(&pos)?;
-            decode_bytes_to_render_image_sized(&png, 48, 0)
+            decode_bytes_to_render_image_sized(&png, 64, 0)
+        })
+        .await
+        .ok()
+        .flatten();
+        drop(_permit);
+        let mut dropped = Vec::new();
+        let waiters = if let Ok(mut g) = cache().lock() {
+            let ws = g.inflight.remove(&key_bg).unwrap_or_default();
+            if let Some(img) = decoded {
+                g.failed.remove(&key_bg);
+                g.emojis
+                    .insert(key_bg.clone(), img, next_tick(), &mut dropped);
+                ws
+            } else {
+                record_failed(&mut g.failed, key_bg.clone());
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
+        enqueue_drops(dropped);
+        for cb in waiters {
+            cb(key_bg.clone());
+        }
+    });
+    None
+}
+
+/// Giảm bão hoà màu (~86%) nhưng giữ nguyên 100% chi tiết, khối 3D, nét mắt/miệng và độ mượt
+/// gốc của emoji Zalo cho nút thả cảm xúc nhanh:
+/// - Giữ lại 14% sắc màu gốc để icon tự nhiên, không bị xám chết hay méo nét.
+/// - Chế độ Tối: nâng nhẹ gamma (`0.84`) giúp các emoji tông đậm (tim đỏ, like xanh) vẫn rõ nét
+///   trên nút tròn tối mà không làm mờ chi tiết mắt/miệng.
+/// - Chế độ Sáng: giữ nguyên dải sáng gốc (`gamma = 1.0`), chỉ giảm bão hoà để phân biệt tức thì
+///   với cảm xúc đã thả có màu rực rỡ.
+pub(crate) fn desaturate_emoji_rgba_in_place(rgba: &mut [u8], is_dark: bool) {
+    const KEEP_SAT: f32 = 0.14;
+    for px in rgba.chunks_exact_mut(4) {
+        let a = px[3];
+        if a == 0 {
+            px[0] = 0;
+            px[1] = 0;
+            px[2] = 0;
+            continue;
+        }
+        let r = px[0] as f32 / 255.0;
+        let g = px[1] as f32 / 255.0;
+        let b = px[2] as f32 / 255.0;
+        let gray = 0.299 * r + 0.587 * g + 0.114 * b;
+        let mut nr = gray + (r - gray) * KEEP_SAT;
+        let mut ng = gray + (g - gray) * KEEP_SAT;
+        let mut nb = gray + (b - gray) * KEEP_SAT;
+        if is_dark {
+            nr = nr.clamp(0.0, 1.0).powf(0.84);
+            ng = ng.clamp(0.0, 1.0).powf(0.84);
+            nb = nb.clamp(0.0, 1.0).powf(0.84);
+        }
+        px[0] = (nr.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[1] = (ng.clamp(0.0, 1.0) * 255.0).round() as u8;
+        px[2] = (nb.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
+}
+
+fn decode_monochrome_emoji_png(png: &[u8], target_max: u32, is_dark: bool) -> Option<Arc<RenderImage>> {
+    let img = image::load_from_memory(png).ok()?;
+    let scaled = if target_max > 0 && (img.width() > target_max || img.height() > target_max) {
+        img.resize(target_max, target_max, image::imageops::FilterType::Lanczos3)
+    } else {
+        img
+    };
+    let rgba = scaled.to_rgba8();
+    let (w, h) = rgba.dimensions();
+    let mut raw = rgba.into_raw();
+    desaturate_emoji_rgba_in_place(&mut raw, is_dark);
+    render_image_from_rgba(w, h, raw)
+}
+
+fn monochrome_emoji_key(pos: &str, is_dark: bool) -> String {
+    format!("emoji-desat:{}:{pos}", if is_dark { "d" } else { "l" })
+}
+
+/// Tra nhanh bản đơn sắc (Tối/Sáng) của ô emoji đã có trong RAM cache.
+pub fn get_cached_monochrome_emoji_cell(pos: &str, is_dark: bool) -> Option<Arc<RenderImage>> {
+    if pos.trim().is_empty() {
+        return None;
+    }
+    let key = monochrome_emoji_key(pos, is_dark);
+    let t = next_tick();
+    cache().lock().ok()?.emojis.get(&key, t)
+}
+
+/// Yêu cầu giải mã bản đơn sắc (trắng bạc trên nền tối / xám đá trên nền sáng) của ô emoji Zalo
+/// bất đồng bộ để nút thả cảm xúc nhanh hiển thị đúng biểu tượng mặc định mà không gây nhầm đã thả.
+pub fn request_monochrome_emoji_cell(
+    pos: String,
+    is_dark: bool,
+    on_ready: impl FnOnce(String) + Send + 'static,
+) -> Option<Arc<RenderImage>> {
+    if pos.trim().is_empty() {
+        return None;
+    }
+    if let Some(hit) = get_cached_monochrome_emoji_cell(&pos, is_dark) {
+        return Some(hit);
+    }
+    let key = monochrome_emoji_key(&pos, is_dark);
+    {
+        let mut g = cache().lock().ok()?;
+        if let Some(hit) = g.emojis.get(&key, next_tick()) {
+            return Some(hit);
+        }
+        if let Some((ts, _)) = g.failed.get(&key) {
+            if ts.elapsed().as_secs() < FAIL_BACKOFF_SECS {
+                return None;
+            }
+        }
+        if let Some(waiters) = g.inflight.get_mut(&key) {
+            if waiters.len() < 2 {
+                waiters.push(Box::new(on_ready));
+            }
+            return None;
+        }
+        g.inflight.insert(key.clone(), vec![Box::new(on_ready)]);
+    }
+    let key_bg = key.clone();
+    super::spawn_bg(async move {
+        static MONO_EMOJI_SEM: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+        let sem = MONO_EMOJI_SEM.get_or_init(|| tokio::sync::Semaphore::new(MAX_CONCURRENT_EMOJI_DECODES));
+        let _permit = sem.acquire().await.ok();
+        let decoded = tokio::task::spawn_blocking(move || {
+            let png = api::emoji_cell_png_for_pos(&pos)?;
+            decode_monochrome_emoji_png(&png, 64, is_dark)
         })
         .await
         .ok()
@@ -1595,5 +1726,33 @@ mod tests {
         let k128 = make_key(url, 128, 0, true);
         let k256 = make_key(url, 256, 0, true);
         assert_ne!(k128, k256);
+    }
+
+    #[test]
+    fn desaturated_emoji_preserves_original_details_and_reduces_chroma() {
+        // 4 pixel: trong suốt, mắt nâu đậm, tim đỏ, mặt cười vàng.
+        let sample = vec![
+            255, 0, 0, 0,
+            60, 30, 15, 255,
+            232, 42, 56, 255,
+            255, 215, 65, 255,
+        ];
+
+        let mut dark = sample.clone();
+        desaturate_emoji_rgba_in_place(&mut dark, true);
+        assert_eq!(&dark[0..4], &[0, 0, 0, 0], "pixel trong suốt giữ nguyên");
+        // Giảm bão hoà mạnh: chênh lệch kênh R-B của mặt vàng từ 190 xuống <= 35.
+        let face_chroma = dark[12].abs_diff(dark[14]);
+        assert!(face_chroma <= 35, "bão hoà mặt vàng phải giảm mạnh, got {face_chroma}");
+        // Giữ trọn tương phản tự nhiên: mắt tối < tim đỏ < mặt vàng.
+        assert!(dark[4] < dark[8] && dark[8] < dark[12]);
+        assert!(dark[12].saturating_sub(dark[4]) >= 140, "giữ rõ chi tiết mắt/mặt");
+
+        let mut light = sample;
+        desaturate_emoji_rgba_in_place(&mut light, false);
+        assert_eq!(&light[0..4], &[0, 0, 0, 0]);
+        assert!(light[4] < light[8] && light[8] < light[12]);
+        // Chế độ tối nâng nhẹ gamma cho tim đỏ so với chế độ sáng.
+        assert!(dark[8] > light[8]);
     }
 }

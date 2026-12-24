@@ -766,6 +766,39 @@ pub fn request_emoji_for_store(
     None
 }
 
+/// Tương tự [`request_emoji_for_store`] nhưng lấy bản đơn sắc theo Dark/Light
+/// cho nút thả cảm xúc nhanh khi người dùng chưa thả (nhận biết đúng emoji sẽ gửi).
+pub fn request_monochrome_emoji_for_store(
+    store: &Entity<AppStore>,
+    pos: &str,
+    is_dark: bool,
+    cx: &mut App,
+) -> Option<Arc<RenderImage>> {
+    let pos = pos.trim();
+    if pos.is_empty() {
+        return None;
+    }
+    if let Some(hit) = media_cache::get_cached_monochrome_emoji_cell(pos, is_dark) {
+        return Some(hit);
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+    if let Some(hit) =
+        media_cache::request_monochrome_emoji_cell(pos.to_string(), is_dark, move |key| {
+            let _ = tx.send(key);
+        })
+    {
+        return Some(hit);
+    }
+    let store_c = store.clone();
+    cx.spawn(async move |cx: &mut AsyncApp| {
+        if let Ok(key) = rx.await {
+            schedule_media_notify(&store_c, key, cx);
+        }
+    })
+    .detach();
+    None
+}
+
 fn request_sticker_frames_for_store(
     store: &Entity<AppStore>,
     sticker_id: i64,

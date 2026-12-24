@@ -986,8 +986,7 @@ impl InfoPanelView {
                             .text_size(px(12.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(pal.text)
-                            .truncate()
-                            .child(f.title.clone()),
+                            .child(crate::ui::bubbles::file_name_label(&f.title.clone())),
                     )
                     .child(meta_sub),
             )

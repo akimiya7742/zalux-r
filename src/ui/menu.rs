@@ -335,6 +335,9 @@ fn pick_media_url(a: &api::Attachment) -> String {
 }
 
 fn media_file_name(a: &api::Attachment, label: &str, url: &str) -> String {
+    if a.kind == "file" {
+        return m::file_name_hint("file", &a.title, url);
+    }
     let t = a.title.trim();
     if !t.is_empty()
         && !t.starts_with('[')
@@ -3579,6 +3582,20 @@ pub fn render_message_detail(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn media_menu_keeps_bracketed_file_name() {
+        let msg = api::Message {
+            attachment: Some(api::Attachment {
+                kind: "file".into(),
+                url: "https://file-stal-21.dlfl.vn/gr/abc/def".into(),
+                title: "[IAPUCH] a.v1.pdf".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(media_menu_of(&msg).unwrap().name, "[IAPUCH] a.v1.pdf");
+    }
 
     #[test]
     fn album_menu_keeps_save_all_and_offers_the_selected_original_photo() {

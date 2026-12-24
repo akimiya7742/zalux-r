@@ -5228,8 +5228,7 @@ impl SidebarView {
                                     .min_w_0()
                                     .text_size(px(11.5))
                                     .text_color(pal.accent_fg)
-                                    .truncate()
-                                    .child(item.file_title.clone()),
+                                    .child(crate::ui::bubbles::file_name_label(&item.file_title.clone())),
                             ),
                     );
                 }

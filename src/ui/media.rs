@@ -295,6 +295,13 @@ pub fn media_src(kind_hint: &str, thumb: &str, url: &str, href: &str) -> MediaSr
 // Tên file khi lưu / "Xem ngoài"
 // ---------------------------------------------------------------------------
 
+pub fn split_file_name(name: &str) -> (&str, &str) {
+    match name.char_indices().rev().nth(19) {
+        Some((i, _)) if i > 0 => name.split_at(i),
+        _ => (name, ""),
+    }
+}
+
 /// Gợi ý tên file cho `save_media` (backend vẫn sanitize lại): ưu tiên title
 /// có đuôi, rồi tên trong URL, rồi `media.<ext>` theo loại.
 pub fn file_name_hint(kind_hint: &str, title: &str, url: &str) -> String {
@@ -304,6 +311,14 @@ pub fn file_name_hint(kind_hint: &str, title: &str, url: &str) -> String {
             return t.to_string();
         }
         return format!("anh.{ext}");
+    }
+    if kind_hint.contains("file") && !crate::api::is_file_placeholder(t) {
+        let url_ext = ext_of(url);
+        return if url_ext.is_empty() || std::path::Path::new(t).extension().is_some() {
+            t.to_string()
+        } else {
+            format!("{t}.{url_ext}")
+        };
     }
     let title_ext = ext_of(t);
     let url_ext = ext_of(url);
@@ -499,6 +514,14 @@ mod tests {
     }
 
     #[test]
+    fn split_file_name_keeps_20_chars_of_tail() {
+        assert_eq!(split_file_name("a.pdf"), ("a.pdf", ""));
+        let (head, tail) = split_file_name("Báo cáo tài chính quý 4 năm 2026.pdf");
+        assert_eq!(tail.chars().count(), 20);
+        assert_eq!(format!("{head}{tail}"), "Báo cáo tài chính quý 4 năm 2026.pdf");
+    }
+
+    #[test]
     fn file_name_hint_uu_tien_title_co_duoi_va_ten_url() {
         assert_eq!(
             file_name_hint("file", "bao cao.pdf", "https://sf/bao%20cao.pdf"),
@@ -508,7 +531,12 @@ mod tests {
         assert_eq!(file_name_hint("video", "", ""), "video.mp4");
         assert_eq!(file_name_hint("gif", "", ""), "anh-dong.gif");
         assert_eq!(file_name_hint("", "", ""), "anh.png");
-        assert_eq!(file_name_hint("file", "khong duoi", ""), "te-p-dinh-kem");
+        assert_eq!(file_name_hint("file", "khong duoi", ""), "khong duoi");
+        let cdn = "https://file-stal-21.dlfl.vn/gr/abc/def";
+        for name in ["[IAPUCH] a.v1.pdf", "File_Tai_lieu.vn.ct.vn.1.pdf", "Bai #1.pdf"] {
+            assert_eq!(file_name_hint("file", name, cdn), name);
+        }
+        assert_eq!(file_name_hint("file", "[Tệp]", cdn), "te-p-dinh-kem");
         assert_eq!(
             file_name_hint("image", "", "data:image/png;base64,iVBORw0KGgoAAA/b/c.d=="),
             "anh.png"

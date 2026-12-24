@@ -1432,6 +1432,10 @@ pub fn looks_like_raw_json(s: &str) -> bool {
         .unwrap_or(false)
 }
 
+pub(crate) fn is_file_placeholder(s: &str) -> bool {
+    matches!(s.trim(), "" | "[Tệp]" | "[File]" | "[Tập tin]" | "[Tin nhắn]") || looks_like_raw_json(s)
+}
+
 /// Phân tích sẵn thông tin trích dẫn (`quote` / `quoted` / `reply`) từ JSON `content`.
 pub fn parse_quote_meta(content: &Value) -> Option<QuoteMeta> {
     let raw = content
@@ -1835,23 +1839,18 @@ pub fn message_from_row(v: &Value) -> Message {
             };
             let title = str_of(&c, "title");
             let href = str_of(&c, "href");
-            // Title trống hoặc là placeholder label → lấy tên file từ path href.
-            let title = if title.is_empty() || title.starts_with('[') {
-                let from_text = text.trim();
-                let from_text = if from_text.starts_with('[') { "" } else { from_text };
-                let path = href.split(['?', '#']).next().unwrap_or("");
-                let from_href = path
-                    .rsplit('/')
-                    .find(|s| !s.is_empty() && s.contains('.'))
-                    .unwrap_or("")
-                    .to_string();
-                if !from_text.is_empty() {
-                    from_text.to_string()
-                } else {
-                    from_href
-                }
-            } else {
+            let title = if !is_file_placeholder(&title) {
                 title
+            } else if !is_file_placeholder(&text) {
+                text.trim().to_string()
+            } else {
+                href.split(['?', '#'])
+                    .next()
+                    .and_then(|u| u.split_once("://"))
+                    .and_then(|(_, rest)| rest.split_once('/'))
+                    .and_then(|(_, path)| path.rsplit('/').find(|s| s.contains('.')))
+                    .unwrap_or("")
+                    .to_string()
             };
             let file_desc = {
                 let d = str_of(&c, "description");
@@ -9027,6 +9026,26 @@ pub fn reaction_emoji(code: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_title_keeps_bracket_names_and_never_uses_host() {
+        let title_of = |title: &str, text: &str, href: &str| {
+            message_from_row(&serde_json::json!({
+                "msg_type": "share.file",
+                "text": text,
+                "content": serde_json::json!({ "title": title, "href": href }).to_string(),
+            }))
+            .attachment
+            .unwrap()
+            .title
+        };
+        let cdn = "https://file-stal-21.dlfl.vn/gr/abc/def";
+        for name in ["[IAPUCH] Bao cao.v1.pdf", "File_Tai_lieu.vn.ct.vn.1.pdf"] {
+            assert_eq!(title_of(name, "", cdn), name);
+        }
+        assert_eq!(title_of("[Tệp]", "[Tệp]", cdn), "");
+        assert_eq!(title_of("", "[Tệp]", "https://f/x/r.zip?k=1"), "r.zip");
+    }
 
     #[test]
     fn oa_maincontent_text_only_message_flattens_to_plain_text() {

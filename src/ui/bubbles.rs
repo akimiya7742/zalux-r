@@ -4273,6 +4273,24 @@ fn ensure_local_file_lookup(store: &Entity<AppStore>, title: &str, url: &str, cx
     .detach();
 }
 
+pub(crate) fn file_name_label(name: &str) -> gpui::Div {
+    let (head, tail) = crate::ui::media::split_file_name(name);
+    div()
+        .flex()
+        .min_w_0()
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .child(div().min_w_0().truncate().child(head.to_string()))
+        .child(
+            div()
+                .flex_none()
+                .max_w_full()
+                .truncate()
+                .text_ellipsis_start()
+                .child(tail.to_string()),
+        )
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_file_bubble(
     store: &Entity<AppStore>,
@@ -4515,8 +4533,7 @@ fn render_file_bubble(
                         .text_size(px(13.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(pal.text)
-                        .truncate()
-                        .child(full_file_title),
+                        .child(file_name_label(&full_file_title)),
                 )
                 .child(
                     div()

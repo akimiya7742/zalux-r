@@ -1594,6 +1594,8 @@ pub fn group_leave_now(store: Entity<AppStore>, gid: String, name: String, cx: &
                     if !s.logged_in || s.session_gen != sess_gen {
                         return false;
                     }
+                    s.threads.retain(|t| t.id != gid);
+                    s.sync_unread_badge();
                     if s.active.as_deref() == Some(gid.as_str()) {
                         s.active = None;
                         s.show_info = false;
@@ -1636,6 +1638,8 @@ pub fn group_disperse_now(store: Entity<AppStore>, gid: String, name: String, cx
                     }
                     s.group_popup_open = false;
                     s.group_popup_settings = false;
+                    s.threads.retain(|t| t.id != gid);
+                    s.sync_unread_badge();
                     if s.active.as_deref() == Some(gid.as_str()) {
                         s.active = None;
                         s.show_info = false;

@@ -172,6 +172,7 @@ impl AppCore {
         // Nhóm: gọi `getlg/v4` dạng plain GET trước để lấy
         // TOÀN BỘ `gridVerMap` (đầy đủ hơn v3 vốn incremental), sau đó vẫn giữ `getlg/v3`.
         let mut seen_groups = std::collections::HashSet::<String>::new();
+        let groups_fetch_started = unix_ms();
         if let Ok(g4) = zalo_core::api::pc_get_plain(
             &ctx,
             &secret,
@@ -192,6 +193,7 @@ impl AppCore {
                     .collect();
                 if !v4_ids.is_empty() {
                     self.db.merge_group_ids(&v4_ids);
+                    seen_groups.extend(v4_ids);
                 }
             }
         }
@@ -267,7 +269,8 @@ impl AppCore {
                 }
             }
         }
-        let _ = seen_groups;
+        self.db
+            .clear_rejoined_groups(&seen_groups, groups_fetch_started);
 
         // Tin nhắn cuối + số chưa đọc (preloadconvers/get-last-msgs) và cache SQLite.
         let mut unread: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -3276,7 +3279,6 @@ impl AppCore {
             &json!({
                 "actionType": if pinned { 1 } else { 2 },
                 "conversations": [format!("{prefix}{thread_id}")],
-                "tab": 1,
             }),
             Some(&parts.cookies),
         )
@@ -6647,7 +6649,7 @@ impl AppCore {
             &host,
             "/api/group/leave",
             &json!({
-                "grids": [grid],
+                "grids": [&grid],
                 "imei": parts.imei,
                 "silent": if silent { 1 } else { 0 },
                 "language": "vi",
@@ -6656,6 +6658,7 @@ impl AppCore {
         )
         .await
         .map_err(|e| e.to_string())
+        .inspect(|_| self.db.mark_group_left(&grid, unix_ms()))
     }
 
     /// Giải tán nhóm (`POST /api/group/disperse` — chỉ trưởng nhóm).
@@ -6676,13 +6679,14 @@ impl AppCore {
             &host,
             "/api/group/disperse",
             &json!({
-                "grid": grid,
+                "grid": &grid,
                 "imei": parts.imei,
             }),
             Some(&parts.cookies),
         )
         .await
         .map_err(|e| e.to_string())
+        .inspect(|_| self.db.mark_group_left(&grid, unix_ms()))
     }
 
     /// Lấy / tạo mới / tắt link tham gia nhóm (`GET /api/group/link/{detail|new|disable}`).
@@ -10153,6 +10157,13 @@ pub(crate) fn normalize_group_id(thread_id: &str) -> String {
         .strip_prefix("group/")
         .unwrap_or(thread_id.trim())
         .to_string()
+}
+
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 /// Định tuyến endpoint và dựng payload gửi tin nhắn văn bản cho `send_text_with`:

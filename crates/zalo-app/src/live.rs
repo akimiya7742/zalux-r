@@ -2151,6 +2151,12 @@ fn dispatch_group_event(
         }
     }
     core.db.merge_group_ids(std::slice::from_ref(&ev.group_id));
+    if ev.act == "leave"
+        && !effective_me_uid.is_empty()
+        && ev.update_members.iter().any(|(uid, _)| uid == effective_me_uid)
+    {
+        core.db.mark_group_left(&ev.group_id, ev.ts);
+    }
 
     let names_map = core.db.user_names();
     let is_me_actor = !ev.source_id.is_empty()

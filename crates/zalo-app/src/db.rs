@@ -5281,6 +5281,44 @@ fn merge_call_content(old: &str, new: &str) -> String {
         }
     }
 
+    pub fn left_groups(&self) -> std::collections::HashMap<String, i64> {
+        self.setting("left_groups")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_left_groups(&self, left: &std::collections::HashMap<String, i64>) {
+        if let Ok(s) = serde_json::to_string(left) {
+            self.set_setting("left_groups", &s);
+        }
+    }
+
+    pub fn mark_group_left(&self, id: &str, left_at_ms: i64) {
+        let id = id.trim();
+        if id.is_empty() || id == "0" {
+            return;
+        }
+        let mut left = self.left_groups();
+        left.insert(id.to_string(), left_at_ms);
+        self.save_left_groups(&left);
+    }
+
+    pub fn clear_rejoined_groups(
+        &self,
+        joined: &std::collections::HashSet<String>,
+        fetch_started_ms: i64,
+    ) {
+        const SERVER_LAG_MS: i64 = 60_000;
+        let mut left = self.left_groups();
+        let before = left.len();
+        left.retain(|id, left_at| {
+            !joined.contains(id) || fetch_started_ms.saturating_sub(*left_at) < SERVER_LAG_MS
+        });
+        if left.len() != before {
+            self.save_left_groups(&left);
+        }
+    }
+
     /// Gộp thêm id nhóm (additive, không mất registry cũ): `getlg/v3` là
     /// phản hồi incremental nên mỗi lượt chỉ trả một phần; id nhóm còn từ
     /// `isGroup` của preload, `conv_type=2` của sync-v2 và msgKey `group/`
@@ -9873,6 +9911,24 @@ mod tests {
         // Ghi đè lần sau thay vì cộng dồn.
         db.save_group_ids(&["42".to_string()]);
         assert_eq!(db.group_ids().into_iter().collect::<Vec<_>>(), vec!["42".to_string()]);
+    }
+
+    #[test]
+    fn left_groups_survive_stale_lists_and_clear_on_rejoin() {
+        let dir = TempDir::new("leftgroups");
+        let db = Db::open(&dir.0).expect("open db");
+        db.mark_group_left("111", 1_000_000);
+        db.mark_group_left("222", 1_000_000);
+        let joined: std::collections::HashSet<String> = ["111".to_string()].into();
+
+        db.clear_rejoined_groups(&joined, 999_000);
+        db.clear_rejoined_groups(&joined, 1_005_000);
+        assert_eq!(db.left_groups().len(), 2);
+
+        db.clear_rejoined_groups(&joined, 1_060_000);
+        let left = db.left_groups();
+        assert!(!left.contains_key("111"));
+        assert!(left.contains_key("222"));
     }
 
     #[test]

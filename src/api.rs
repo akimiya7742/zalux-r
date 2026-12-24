@@ -852,9 +852,10 @@ pub fn threads_local_instant() -> Vec<Thread> {
     {
         cache_send2me_id(Some(cloud_id));
     }
+    let left_groups = core().db.left_groups();
     let mut out: Vec<Thread> = convs
         .into_iter()
-        .filter(|r| !r.id.trim().is_empty() && r.id != "0")
+        .filter(|r| !r.id.trim().is_empty() && r.id != "0" && !left_groups.contains_key(&r.id))
         .map(|r| {
             let is_group = r.conv_type == "group";
             let is_oa = r.conv_type == "oa";
@@ -1151,6 +1152,8 @@ async fn threads_inner() -> Result<Vec<Thread>, String> {
         }
         missing_pins.push((raw_id, is_group, idx));
     }
+    let left_groups = core().db.left_groups();
+    missing_pins.retain(|(id, is_group, _)| !is_group || !left_groups.contains_key(id));
     if !missing_pins.is_empty() {
         let mut user_meta: HashMap<String, (String, String)> = HashMap::new();
         if !missing_pin_users.is_empty() {
@@ -1213,6 +1216,8 @@ async fn threads_inner() -> Result<Vec<Thread>, String> {
         }
     }
 
+    let left_groups = core().db.left_groups();
+    out.retain(|t| !left_groups.contains_key(&t.id));
     sort_threads(&mut out);
     Ok(out)
 }

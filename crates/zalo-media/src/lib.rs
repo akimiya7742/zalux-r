@@ -4,6 +4,8 @@
 //! - Video: thêm ở module `video` (H264).
 
 pub mod audio;
-mod denoise;
+pub mod audio_test;
+pub mod bg_effect;
+pub mod denoise;
 mod resample;
 pub mod video;

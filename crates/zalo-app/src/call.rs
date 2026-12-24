@@ -9,6 +9,17 @@ use crate::core::AppCore;
 
 pub use crate::call_engine::{CallManager, IncomingCall, SessionSnapshot};
 
+// Bin crate chỉ phụ thuộc `zalo-app` (không trực tiếp `zalo-media`), nên các
+// API media cho Cài đặt được re-export qua facade này: bản chất vẫn là
+// `zalo_media::audio::set_noise_suppression_enabled`,
+// `zalo_media::audio_test::*` và `zalo_media::video::WebcamFilter`.
+pub use zalo_media::audio::set_noise_suppression_enabled;
+pub use zalo_media::audio_test::{
+    play_pcm_sample, play_test_tone, record_mic_sample, LiveMicLoopback, MicSample,
+};
+pub use zalo_media::bg_effect::WebcamBackground;
+pub use zalo_media::video::WebcamFilter;
+
 fn call_id_of(raw: &str) -> Result<u64, String> {
     raw.trim()
         .parse::<u64>()
@@ -95,6 +106,51 @@ pub fn default_video_device(core: &AppCore) -> String {
 
 pub fn set_video_device(core: &AppCore, path: &str) {
     call_engine::save_camera_device_pref(&core.data_dir, path);
+}
+
+pub use crate::call_video::SETTINGS_CAM_PREVIEW_SLOT;
+pub use crate::call_video::SettingsCameraPreview;
+
+pub fn saved_camera_filter_pref(core: &AppCore) -> (String, bool) {
+    call_engine::saved_camera_filter_pref(&core.data_dir)
+}
+
+pub fn set_camera_filter_pref(core: &AppCore, filter: &str, mirror: bool) {
+    call_engine::save_camera_filter_pref(&core.data_dir, filter, mirror);
+}
+
+pub fn saved_camera_background_pref(core: &AppCore) -> (String, String) {
+    call_engine::saved_camera_background_pref(&core.data_dir)
+}
+
+pub fn set_camera_background_pref(core: &AppCore, mode: &str, image_path: &str) {
+    call_engine::save_camera_background_pref(&core.data_dir, mode, image_path);
+}
+
+pub fn start_settings_camera_preview(
+    device: &str,
+    filter: &str,
+    mirror: bool,
+) -> Result<SettingsCameraPreview, String> {
+    crate::call_video::start_settings_camera_preview(device, filter, mirror)
+}
+
+pub fn start_settings_camera_preview_with_bg(
+    core: &AppCore,
+    device: &str,
+    filter: &str,
+    mirror: bool,
+    bg_mode: &str,
+    bg_image: &str,
+) -> Result<SettingsCameraPreview, String> {
+    crate::call_video::start_settings_camera_preview_with_bg(
+        &core.data_dir,
+        device,
+        filter,
+        mirror,
+        bg_mode,
+        bg_image,
+    )
 }
 
 /// Cuộc gọi đến đang đổ chuông (nếu có).

@@ -22,7 +22,7 @@ pub const CHANNELS: u8 = 1;
 pub const FRAME_SAMPLES: usize = 320;
 pub const MAX_PACKET: usize = 4000;
 
-fn normalize_pulse_device(dev: &str) -> String {
+pub(crate) fn normalize_pulse_device(dev: &str) -> String {
     let trimmed = dev.trim();
     if trimmed.is_empty() {
         "default".to_string()
@@ -32,7 +32,7 @@ fn normalize_pulse_device(dev: &str) -> String {
 }
 
 #[allow(dead_code)]
-fn spawn_pulse_capture(input: &str) -> Option<Child> {
+pub(crate) fn spawn_pulse_capture(input: &str) -> Option<Child> {
     Command::new("ffmpeg")
         .args([
             "-nostdin",
@@ -113,7 +113,7 @@ fn pulse_playback_args(output: &str) -> Vec<&str> {
 }
 
 #[allow(dead_code)]
-fn spawn_pulse_playback(output: &str) -> Option<(Child, ChildStdin)> {
+pub(crate) fn spawn_pulse_playback(output: &str) -> Option<(Child, ChildStdin)> {
     let mut child = Command::new("ffmpeg")
         .args(pulse_playback_args(output))
         .stdin(Stdio::piped())
@@ -203,7 +203,7 @@ impl DeviceHealth {
 
     pub fn take_failures(&self) -> Vec<&'static str> {
         let now = Instant::now();
-        let mut alarms = self.alarms.lock().unwrap();
+        let mut alarms = self.alarms.lock().unwrap_or_else(|e| e.into_inner());
         let mut failed = Vec::new();
         if alarms.0.should_report(self.mic_ok.load(Ordering::Relaxed), now) {
             failed.push("mic");
@@ -273,6 +273,21 @@ fn command_exists(name: &str) -> bool {
     std::env::var_os("PATH")
         .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
         .unwrap_or(false)
+}
+
+static NOISE_SUPPRESSION_ENABLED: std::sync::OnceLock<AtomicBool> = std::sync::OnceLock::new();
+
+fn noise_suppression_flag() -> &'static AtomicBool {
+    NOISE_SUPPRESSION_ENABLED
+        .get_or_init(|| AtomicBool::new(env_flag("ZALUX_CALL_NOISE_SUPPRESSION", true)))
+}
+
+pub fn noise_suppression_enabled() -> bool {
+    noise_suppression_flag().load(Ordering::Relaxed)
+}
+
+pub fn set_noise_suppression_enabled(enabled: bool) {
+    noise_suppression_flag().store(enabled, Ordering::Relaxed);
 }
 
 fn env_flag(name: &str, default: bool) -> bool {
@@ -711,7 +726,7 @@ where
 }
 
 #[allow(dead_code)]
-struct CpalCapture {
+pub(crate) struct CpalCapture {
     _stream: cpal::Stream,
     rx: Receiver<Vec<i16>>,
     alive: Arc<AtomicBool>,
@@ -809,7 +824,7 @@ impl CpalCapture {
         None
     }
 
-    fn open(dev_name_hint: &str) -> Option<Self> {
+    pub(crate) fn open(dev_name_hint: &str) -> Option<Self> {
         if let Some(device) = find_cpal_input_device(dev_name_hint) {
             if let Some(cap) = Self::open_device(&device) {
                 return Some(cap);
@@ -828,7 +843,7 @@ impl CpalCapture {
         None
     }
 
-    fn recv_frame(&self, stop: &AtomicBool, reload: &AtomicBool) -> Option<Vec<i16>> {
+    pub(crate) fn recv_frame(&self, stop: &AtomicBool, reload: &AtomicBool) -> Option<Vec<i16>> {
         let wait_started = Instant::now();
         while !stop.load(Ordering::Relaxed)
             && !reload.load(Ordering::Relaxed)
@@ -851,7 +866,7 @@ impl CpalCapture {
 }
 
 #[allow(dead_code)]
-struct CpalPlayback {
+pub(crate) struct CpalPlayback {
     _stream: cpal::Stream,
     ring: Arc<Mutex<PlaybackRing>>,
     resampler: StreamingResampler,
@@ -937,7 +952,7 @@ impl CpalPlayback {
         None
     }
 
-    fn open(dev_name_hint: &str) -> Option<Self> {
+    pub(crate) fn open(dev_name_hint: &str) -> Option<Self> {
         if let Some(device) = find_cpal_output_device(dev_name_hint) {
             if let Some(pb) = Self::open_device(&device) {
                 return Some(pb);
@@ -954,7 +969,7 @@ impl CpalPlayback {
         None
     }
 
-    fn write_pcm_16k(&mut self, pcm: &[i16]) -> bool {
+    pub(crate) fn write_pcm_16k(&mut self, pcm: &[i16]) -> bool {
         if !self.alive.load(Ordering::Relaxed) {
             return false;
         }
@@ -1053,7 +1068,6 @@ impl AudioEngine {
 
         let pref_input = normalize_pulse_device(input);
         let pref_output = normalize_pulse_device(output);
-        let noise_suppression = env_flag("ZALUX_CALL_NOISE_SUPPRESSION", true);
         let ec = Arc::new(Mutex::new(EchoCancel::start(
             &pref_input,
             &pref_output,
@@ -1087,7 +1101,7 @@ impl AudioEngine {
                     Ok(e) => e,
                     Err(_) => return,
                 };
-                let mut denoiser = noise_suppression.then(NoiseSuppressor::new);
+                let mut denoiser = NoiseSuppressor::new();
                 let silence = [0i16; FRAME_SAMPLES];
                 #[cfg(target_os = "linux")]
                 let mut fallback = PulseFallback::default();
@@ -1115,8 +1129,8 @@ impl AudioEngine {
                                         enc.encode(&silence)
                                     } else {
                                         mic_stats.mic_in.fetch_max(frame_rms(&pcm) as u64, Ordering::Relaxed);
-                                        if let Some(ns) = denoiser.as_mut() {
-                                            ns.process(&mut pcm);
+                                        if noise_suppression_enabled() {
+                                            denoiser.process(&mut pcm);
                                         }
                                         mic_stats.mic_out.fetch_max(frame_rms(&pcm) as u64, Ordering::Relaxed);
                                         enc.encode(&pcm)
@@ -1168,8 +1182,8 @@ impl AudioEngine {
                                     .map(|c| i16::from_le_bytes([c[0], c[1]]))
                                     .collect();
                                 mic_stats.mic_in.fetch_max(frame_rms(&pcm) as u64, Ordering::Relaxed);
-                                if let Some(ns) = denoiser.as_mut() {
-                                    ns.process(&mut pcm);
+                                if noise_suppression_enabled() {
+                                    denoiser.process(&mut pcm);
                                 }
                                 mic_stats.mic_out.fetch_max(frame_rms(&pcm) as u64, Ordering::Relaxed);
                                 enc.encode(&pcm)
@@ -1206,8 +1220,8 @@ impl AudioEngine {
                                 enc.encode(&silence)
                             } else {
                                 mic_stats.mic_in.fetch_max(frame_rms(&pcm) as u64, Ordering::Relaxed);
-                                if let Some(ns) = denoiser.as_mut() {
-                                    ns.process(&mut pcm);
+                                if noise_suppression_enabled() {
+                                    denoiser.process(&mut pcm);
                                 }
                                 mic_stats.mic_out.fetch_max(frame_rms(&pcm) as u64, Ordering::Relaxed);
                                 enc.encode(&pcm)
@@ -1803,7 +1817,6 @@ impl GroupAudioEngine {
 
         let pref_input = normalize_pulse_device(input);
         let pref_output = normalize_pulse_device(output);
-        let noise_suppression = env_flag("ZALUX_CALL_NOISE_SUPPRESSION", true);
         let ec = Arc::new(Mutex::new(EchoCancel::start(
             &pref_input,
             &pref_output,
@@ -1836,7 +1849,7 @@ impl GroupAudioEngine {
                     Ok(e) => e,
                     Err(_) => return,
                 };
-                let mut denoiser = noise_suppression.then(NoiseSuppressor::new);
+                let mut denoiser = NoiseSuppressor::new();
                 let silence = [0i16; FRAME_SAMPLES];
                 #[cfg(target_os = "linux")]
                 let mut fallback = PulseFallback::default();
@@ -1866,8 +1879,8 @@ impl GroupAudioEngine {
                                     let pkt_res = if muted_cap.load(Ordering::Relaxed) {
                                         enc.encode(&silence)
                                     } else {
-                                        if let Some(ns) = denoiser.as_mut() {
-                                            ns.process(&mut pcm);
+                                        if noise_suppression_enabled() {
+                                            denoiser.process(&mut pcm);
                                         }
                                         enc.encode(&pcm)
                                     };
@@ -1920,8 +1933,8 @@ impl GroupAudioEngine {
                                     .chunks_exact(2)
                                     .map(|c| i16::from_le_bytes([c[0], c[1]]))
                                     .collect();
-                                if let Some(ns) = denoiser.as_mut() {
-                                    ns.process(&mut pcm);
+                                if noise_suppression_enabled() {
+                                    denoiser.process(&mut pcm);
                                 }
                                 if frame_rms(&pcm) >= SPEAKING_RMS_THRESHOLD {
                                     local_hold = SPEAKING_HOLD_TICKS;
@@ -1978,8 +1991,8 @@ impl GroupAudioEngine {
                                 local_hold = 0;
                                 enc.encode(&silence)
                             } else {
-                                if let Some(ns) = denoiser.as_mut() {
-                                    ns.process(&mut pcm);
+                                if noise_suppression_enabled() {
+                                    denoiser.process(&mut pcm);
                                 }
                                 if frame_rms(&pcm) >= SPEAKING_RMS_THRESHOLD {
                                     local_hold = SPEAKING_HOLD_TICKS;

@@ -1,6 +1,6 @@
 use nnnoiseless::DenoiseState;
 
-use crate::audio::SAMPLE_RATE;
+use crate::audio::{SAMPLE_RATE, FRAME_SAMPLES};
 use crate::resample::StreamingResampler;
 
 const RNNOISE_RATE: u32 = 48_000;
@@ -51,9 +51,29 @@ impl NoiseSuppressor {
         self.narrow.clear();
         self.down.process(&self.clean, &mut self.narrow);
         for (dst, s) in pcm.iter_mut().zip(&self.narrow) {
-            *dst = s.round() as i16;
+            *dst = s.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
         }
     }
+}
+
+/// Chạy RNNoise trên toàn bộ buffer PCM 16 kHz mono bằng một
+/// [`NoiseSuppressor`] duy nhất, theo từng khung `FRAME_SAMPLES` mẫu.
+/// Khung cuối ngắn hơn một khung đầy sẽ được đệm `0i16` cho đủ 320 mẫu
+/// rồi cắt đúng về độ dài gốc, nên đầu ra luôn giữ nguyên `raw.len()`.
+pub fn denoise_pcm_buffer(raw: &[i16]) -> Vec<i16> {
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let mut suppressor = NoiseSuppressor::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for chunk in raw.chunks(FRAME_SAMPLES) {
+        let mut frame = chunk.to_vec();
+        frame.resize(FRAME_SAMPLES, 0);
+        suppressor.process(&mut frame);
+        frame.truncate(chunk.len());
+        out.extend_from_slice(&frame);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -160,5 +180,37 @@ mod tests {
     fn silence_stays_silent() {
         let after = denoise(vec![vec![0; FRAME_SAMPLES]; 50]);
         assert!(after.iter().flatten().all(|&s| s == 0));
+    }
+
+    #[test]
+    fn denoise_pcm_buffer_preserves_length_for_all_sizes() {
+        for len in [0usize, 100, 320, 1000] {
+            let raw: Vec<i16> = (0..len).map(|i| (i % 7) as i16 * 100).collect();
+            assert_eq!(denoise_pcm_buffer(&raw).len(), len, "len={len}");
+        }
+    }
+
+    #[test]
+    fn denoise_pcm_buffer_reduces_steady_noise() {
+        // Nhiễu trắng giả định qua LCG — cùng trường hợp steady-noise ở trên
+        // nhưng đi qua đường buffer (một suppressor cho toàn bộ PCM).
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let raw: Vec<i16> = (0..100 * FRAME_SAMPLES)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                (((seed >> 40) as f32 / (1u32 << 23) as f32 - 1.0) * 2_000.0) as i16
+            })
+            .collect();
+        let out = denoise_pcm_buffer(&raw);
+        assert_eq!(out.len(), raw.len());
+        let warm = 25 * FRAME_SAMPLES;
+        let raw_rms = frame_rms(&raw[warm..]) as f32;
+        let out_rms = frame_rms(&out[warm..]) as f32;
+        assert!(
+            out_rms < raw_rms * 0.35,
+            "denoised RMS {out_rms} không giảm đủ so với raw {raw_rms}"
+        );
     }
 }

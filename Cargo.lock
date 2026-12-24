@@ -9901,10 +9901,12 @@ name = "zalo-media"
 version = "0.1.0"
 dependencies = [
  "cpal",
+ "image",
  "libc",
  "nnnoiseless",
  "opus",
  "thiserror 2.0.21",
+ "tract-onnx",
 ]
 
 [[package]]

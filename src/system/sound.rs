@@ -786,6 +786,7 @@ pub fn start_ringtone_loop() {
 }
 
 pub fn start_ringback_loop() {
+    stop_ringtone_loop();
     start_ring_loop(resolve_ringback_sound);
 }
 

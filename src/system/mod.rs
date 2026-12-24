@@ -13,6 +13,7 @@ pub mod single_instance;
 pub mod sound;
 pub mod voice;
 pub mod tray;
+pub mod webcam_bg;
 #[cfg(target_os = "linux")]
 pub mod wayland_activation;
 pub mod updater;

@@ -120,6 +120,102 @@ pub fn clear_live_frames_prefix(prefix: &str) {
     }
 }
 
+/// Slot khung hình xem trước webcam trong Cài đặt (MJPEG trực tiếp, không qua H.264).
+pub const SETTINGS_CAM_PREVIEW_SLOT: &str = "settings-cam-preview";
+
+/// Phiên xem trước camera trong Cài đặt: drop sẽ dừng capture (tắt đèn LED)
+/// và xoá khung hình khỏi slot preview.
+pub struct SettingsCameraPreview(zalo_media::video::WebcamPreviewCapture);
+
+impl Drop for SettingsCameraPreview {
+    fn drop(&mut self) {
+        self.0.stop();
+        clear_live_frame(SETTINGS_CAM_PREVIEW_SLOT);
+    }
+}
+
+/// Đường dẫn mặc định tới mô hình tách nền webcam (`<data_dir>/models/webcam/selfie_segmentation_landscape.onnx`).
+pub fn webcam_bg_model_path(data_dir: &std::path::Path) -> std::path::PathBuf {
+    data_dir
+        .join("models")
+        .join("webcam")
+        .join("selfie_segmentation_landscape.onnx")
+}
+
+/// Dựng cấu hình tách nền webcam khi chế độ bật (`!= None`); trả `None` nếu đang tắt.
+pub fn webcam_bg_config_for(
+    data_dir: &std::path::Path,
+    bg_mode_key: &str,
+    bg_image_path: &str,
+) -> Option<zalo_media::bg_effect::WebcamBackgroundConfig> {
+    let mode = zalo_media::bg_effect::WebcamBackground::from_key(bg_mode_key);
+    if !mode.needs_segmentation() {
+        return None;
+    }
+    let custom_image_path = if bg_image_path.trim().is_empty() {
+        None
+    } else {
+        Some(std::path::PathBuf::from(bg_image_path.trim()))
+    };
+    Some(zalo_media::bg_effect::WebcamBackgroundConfig {
+        mode,
+        model_path: webcam_bg_model_path(data_dir),
+        custom_image_path,
+    })
+}
+
+/// Bắt đầu xem trước webcam nhẹ 640x480 @15fps cho Cài đặt (khớp tỉ lệ cuộc gọi thật)
+/// với cùng bộ lọc/lật gương (WYSIWYG), đẩy mỗi khung MJPEG vào [`SETTINGS_CAM_PREVIEW_SLOT`].
+pub fn start_settings_camera_preview(
+    device: &str,
+    filter_key: &str,
+    mirror: bool,
+) -> Result<SettingsCameraPreview, String> {
+    start_settings_camera_preview_with_bg(
+        &crate::default_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("zalux-r")),
+        device,
+        filter_key,
+        mirror,
+        "none",
+        "",
+    )
+}
+
+/// Bắt đầu xem trước webcam cho Cài đặt hỗ trợ đồng thời bộ lọc màu, lật gương và tách nền AI.
+pub fn start_settings_camera_preview_with_bg(
+    data_dir: &std::path::Path,
+    device: &str,
+    filter_key: &str,
+    mirror: bool,
+    bg_mode_key: &str,
+    bg_image_path: &str,
+) -> Result<SettingsCameraPreview, String> {
+    let filter = zalo_media::video::WebcamFilter::from_key(filter_key);
+    let bg_cfg = webcam_bg_config_for(data_dir, bg_mode_key, bg_image_path);
+    let capture = zalo_media::video::WebcamPreviewCapture::start_with_bg(
+        device,
+        640,
+        480,
+        15,
+        filter,
+        mirror,
+        bg_cfg,
+        |w, h, frame| match frame {
+            zalo_media::video::WebcamPreviewFrame::Jpeg(jpg) => {
+                let (jw, jh) = jpeg_dimensions(&jpg);
+                let eff_w = if jw > 0 { jw } else { w };
+                let eff_h = if jh > 0 { jh } else { h };
+                store_live_frame(SETTINGS_CAM_PREVIEW_SLOT, eff_w, eff_h, jpg);
+            }
+            zalo_media::video::WebcamPreviewFrame::Rgb24(rgb) => {
+                store_live_rgb_frame(SETTINGS_CAM_PREVIEW_SLOT, w, h, rgb);
+            }
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(SettingsCameraPreview(capture))
+}
+
 /// Nén buffer RGBA (`width * height * 4`) sang JPEG 3 kênh RGB thuần Rust (`image` crate).
 /// Không dùng `gdk-pixbuf` với `has_alpha=true` vì trên Fedora/glycin `Pixbuf::save_to_bufferv("jpeg")`
 /// xuất ảnh 1 kênh đen trắng (`mode: L`) khi đầu vào là 4 kênh RGBA.
@@ -538,8 +634,12 @@ pub fn start_capture_with_preview(
 ) {
     std::thread::spawn(move || {
         let device = crate::call_engine::preferred_camera_device(&core.data_dir);
-        eprintln!("[call] mở camera màu độ trễ thấp: {device} (640x480 @{fps}fps)");
-        let capture = match VideoCapture::start_realtime(&device, 640, 480, fps) {
+        let (filter_key, mirror) = crate::call_engine::saved_camera_filter_pref(&core.data_dir);
+        let (bg_key, bg_img) = crate::call_engine::saved_camera_background_pref(&core.data_dir);
+        let filter = zalo_media::video::WebcamFilter::from_key(&filter_key);
+        let bg_cfg = webcam_bg_config_for(&core.data_dir, &bg_key, &bg_img);
+        eprintln!("[call] mở camera màu độ trễ thấp: {device} (640x480 @{fps}fps, filter={filter_key}, mirror={mirror}, bg={bg_key})");
+        let capture = match VideoCapture::start_realtime_with_effects(&device, 640, 480, fps, filter, mirror, bg_cfg) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[call] không mở được camera {device}: {e}");
@@ -696,8 +796,12 @@ pub fn start_capture_to_with_preview(
 ) {
     std::thread::spawn(move || {
         let device = crate::call_engine::preferred_camera_device(&core.data_dir);
-        eprintln!("[group] mở camera màu độ trễ thấp: {device} (640x480 @{fps}fps)");
-        let capture = match VideoCapture::start_realtime(&device, 640, 480, fps) {
+        let (filter_key, mirror) = crate::call_engine::saved_camera_filter_pref(&core.data_dir);
+        let (bg_key, bg_img) = crate::call_engine::saved_camera_background_pref(&core.data_dir);
+        let filter = zalo_media::video::WebcamFilter::from_key(&filter_key);
+        let bg_cfg = webcam_bg_config_for(&core.data_dir, &bg_key, &bg_img);
+        eprintln!("[group] mở camera màu độ trễ thấp: {device} (640x480 @{fps}fps, filter={filter_key}, mirror={mirror}, bg={bg_key})");
+        let capture = match VideoCapture::start_realtime_with_effects(&device, 640, 480, fps, filter, mirror, bg_cfg) {
             Ok(c) => c,
             Err(e) => {
                 eprintln!("[group] không mở được camera {device}: {e}");

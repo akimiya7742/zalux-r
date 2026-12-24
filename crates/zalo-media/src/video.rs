@@ -274,11 +274,117 @@ pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,format=yuv420p{}",
     }
 }
 
+/// Bộ lọc màu webcam whitelist cứng: tầng ngoài chỉ chọn được biến thể này,
+/// tuyệt đối không truyền chuỗi `-vf` tự do từ bên ngoài vào ffmpeg.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WebcamFilter {
+    #[default]
+    None,
+    Bright,
+    Warm,
+    Cool,
+    SoftSkin,
+    Mono,
+}
+
+impl WebcamFilter {
+    pub const ALL: &'static [Self] = &[
+        Self::None,
+        Self::Bright,
+        Self::Warm,
+        Self::Cool,
+        Self::SoftSkin,
+        Self::Mono,
+    ];
+
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Bright => "bright",
+            Self::Warm => "warm",
+            Self::Cool => "cool",
+            Self::SoftSkin => "soft_skin",
+            Self::Mono => "mono",
+        }
+    }
+
+    /// Parse từ khoá đã lưu: case-insensitive, trim, mọi chuỗi lạ/injection
+    /// (kể cả chuỗi chứa dấu phẩy/chấm phẩy của `-vf`) đều fallback `None`.
+    pub fn from_key(key: &str) -> Self {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "bright" => Self::Bright,
+            "warm" => Self::Warm,
+            "cool" => Self::Cool,
+            "soft_skin" | "softskin" => Self::SoftSkin,
+            "mono" => Self::Mono,
+            _ => Self::None,
+        }
+    }
+
+    pub fn ffmpeg_vf(self) -> Option<&'static str> {
+        match self {
+            Self::None => None,
+            Self::Bright => Some("eq=brightness=0.10:contrast=1.08:saturation=1.08"),
+            Self::Warm => Some("colorbalance=rs=0.12:gs=0.04:bs=-0.10,eq=brightness=0.05"),
+            Self::Cool => Some("colorbalance=rs=-0.08:bs=0.12,eq=contrast=1.10"),
+            Self::SoftSkin => Some("hqdn3d=4:3:6:4.5,eq=brightness=0.06:saturation=1.05"),
+            Self::Mono => Some("hue=s=0"),
+        }
+    }
+}
+
+/// Ghép chuỗi lọc cuối cho ffmpeg theo thứ tự: lọc gốc của OS (scale/pad…)
+/// → `hflip` khi mirror → bộ lọc màu [`WebcamFilter`]. Trả `None` nếu rỗng.
+pub fn build_webcam_vf(base_vf: Option<&str>, filter: WebcamFilter, mirror: bool) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::with_capacity(3);
+    if let Some(base) = base_vf.filter(|b| !b.trim().is_empty()) {
+        parts.push(base);
+    }
+    if mirror {
+        parts.push("hflip");
+    }
+    if let Some(vf) = filter.ffmpeg_vf() {
+        parts.push(vf);
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(","))
+    }
+}
+
+/// Ghép chuỗi lọc cuối cho ffmpeg rawvideo RGB24: ép chính xác kích thước `width×height`
+/// (tỉ lệ `cover` không kéo méo) trước khi lật gương và áp bộ lọc màu để mọi frame đều đúng
+/// `width * height * 3` byte trên mọi webcam 4:3 hoặc 16:9.
+pub fn build_rgb24_webcam_vf(
+    base_vf: Option<&str>,
+    filter: WebcamFilter,
+    mirror: bool,
+    width: u32,
+    height: u32,
+) -> String {
+    let mut parts: Vec<String> = Vec::with_capacity(4);
+    if let Some(base) = base_vf.filter(|b| !b.trim().is_empty()) {
+        parts.push(base.to_string());
+    }
+    parts.push(format!(
+        "scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height}"
+    ));
+    if mirror {
+        parts.push("hflip".to_string());
+    }
+    if let Some(vf) = filter.ffmpeg_vf() {
+        parts.push(vf.to_string());
+    }
+    parts.join(",")
+}
+
 pub struct VideoCapture {
     /// NAL H264 (có start code).
     pub nals: Receiver<Vec<u8>>,
     stop: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
+    child_aux: Arc<Mutex<Option<Child>>>,
 }
 
 impl VideoCapture {
@@ -361,7 +467,7 @@ impl VideoCapture {
                 let _ = tx.send(nal);
             }
         });
-        Ok(Self { nals: rx, stop, child })
+        Ok(Self { nals: rx, stop, child, child_aux: Arc::new(Mutex::new(None)) })
     }
 
     /// Capture H.264 độ trễ thấp riêng cho **cuộc gọi nhóm** (không chạm `VideoCapture::start`
@@ -371,9 +477,43 @@ impl VideoCapture {
     /// khung theo cụm khi camera chạy 10–15 fps, và ép keyframe đều theo **thời gian thực 1.5s**
     /// (`-force_key_frames expr:gte(t,n_forced*1.5)`) giúp điện thoại hồi phục nhanh sau mất gói.
     pub fn start_realtime(device: &str, width: u32, height: u32, fps: u32) -> Result<Self, VideoError> {
+        Self::start_realtime_with_filter(device, width, height, fps, WebcamFilter::None, false)
+    }
+
+    pub fn start_realtime_with_filter(device: &str, width: u32, height: u32, fps: u32, filter: WebcamFilter, mirror: bool) -> Result<Self, VideoError> {
+        Self::start_realtime_with_effects(device, width, height, fps, filter, mirror, None)
+    }
+
+    /// Capture H.264 độ trễ thấp kèm bộ lọc màu, lật gương và tuỳ chọn tách nền AI cục bộ
+    /// ([`crate::bg_effect::WebcamBackgroundConfig`]). Khi tách nền tắt hoặc chưa tải mô hình,
+    /// chạy đường ống `ffmpeg` 1 tiến trình gốc với chi phí CPU bằng 0.
+    pub fn start_realtime_with_effects(
+        device: &str,
+        width: u32,
+        height: u32,
+        fps: u32,
+        filter: WebcamFilter,
+        mirror: bool,
+        bg: Option<crate::bg_effect::WebcamBackgroundConfig>,
+    ) -> Result<Self, VideoError> {
+        if let Some(bg_cfg) = bg.filter(|c| c.mode.needs_segmentation()) {
+            match crate::bg_effect::BackgroundProcessor::from_config(&bg_cfg, width, height) {
+                Ok(bg_proc) => {
+                    return Self::start_realtime_with_bg_processor(
+                        device, width, height, fps, filter, mirror, bg_proc,
+                    );
+                }
+                Err(e) => {
+                    eprintln!(
+                        "[zalo-media] không nạp được tách nền webcam ({e}), fallback camera thường"
+                    );
+                }
+            }
+        }
         let stop = Arc::new(AtomicBool::new(false));
         let (tx, rx) = sync_channel::<Vec<u8>>(16);
         let child = Arc::new(Mutex::new(None));
+        let child_aux = Arc::new(Mutex::new(None));
         let stop2 = stop.clone();
         let child2 = child.clone();
         let device = device.to_string();
@@ -429,7 +569,8 @@ impl VideoCapture {
                     "1",
                 ]);
                 cmd.args(&eff_in_args);
-                if let Some(vf) = vf_opt.as_deref() {
+                let combined_vf = build_webcam_vf(vf_opt.as_deref(), filter, mirror);
+                if let Some(vf) = combined_vf.as_deref() {
                     cmd.args(["-vf", vf]);
                 }
                 cmd.args([
@@ -566,7 +707,271 @@ impl VideoCapture {
                 let _ = tx.send(nal);
             }
         });
-        Ok(Self { nals: rx, stop, child })
+        Ok(Self { nals: rx, stop, child, child_aux })
+    }
+
+    /// Đường ống 2 bước khi bật tách nền AI trong cuộc gọi:
+    /// `ffmpeg (camera → rawvideo rgb24)` → [`crate::bg_effect::BackgroundProcessor`] →
+    /// `ffmpeg (rawvideo rgb24 → libx264 Annex-B)`. Cả hai tiến trình con được thu hồi nguyên tử
+    /// trong `stop()` / `Drop`.
+    fn start_realtime_with_bg_processor(
+        device: &str,
+        width: u32,
+        height: u32,
+        fps: u32,
+        filter: WebcamFilter,
+        mirror: bool,
+        mut bg_proc: crate::bg_effect::BackgroundProcessor,
+    ) -> Result<Self, VideoError> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = sync_channel::<Vec<u8>>(16);
+        let child = Arc::new(Mutex::new(None));
+        let child_aux = Arc::new(Mutex::new(None));
+        let stop2 = stop.clone();
+        let child_in_cell = child.clone();
+        let child_out_cell = child_aux.clone();
+        let device = device.to_string();
+        thread::spawn(move || {
+            let fps_clamped = fps.clamp(12, 20);
+            let fps_s = fps_clamped.to_string();
+            let size_s = format!("{width}x{height}");
+            let gop = ((fps_clamped * 3) / 2).clamp(18, 30).to_string();
+            let keyint_min = (fps_clamped / 2).clamp(8, 15).to_string();
+            let (in_args, vf_opt) = camera_input_and_filter_args(
+                std::env::consts::OS,
+                &device,
+                width,
+                height,
+                false,
+            );
+            let rgb_vf = build_rgb24_webcam_vf(vf_opt.as_deref(), filter, mirror, width, height);
+            let ffmpeg_bin = ffmpeg_executable();
+            let pixel_candidates: &[Option<&str>] = if cfg!(target_os = "macos") {
+                &[Some("nv12"), Some("uyvy422"), None]
+            } else {
+                &[None]
+            };
+
+            let frame_bytes = (width as usize) * (height as usize) * 3;
+            let mut frame = vec![0u8; frame_bytes];
+            for mac_pix in pixel_candidates {
+                if stop2.load(Ordering::Relaxed) {
+                    break;
+                }
+                let mut eff_in_args = in_args.clone();
+                if cfg!(target_os = "macos") {
+                    if let Some(pos) = eff_in_args.iter().position(|a| a == "-pixel_format") {
+                        if let Some(fmt) = mac_pix {
+                            if let Some(slot) = eff_in_args.get_mut(pos + 1) {
+                                *slot = (*fmt).to_string();
+                            }
+                        } else if pos + 1 < eff_in_args.len() {
+                            eff_in_args.drain(pos..=pos + 1);
+                        }
+                    }
+                }
+
+                let mut cap_cmd = Command::new(&ffmpeg_bin);
+                apply_no_window(&mut cap_cmd);
+                cap_cmd.args([
+                    "-nostdin",
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-fflags",
+                    "nobuffer",
+                    "-flags",
+                    "low_delay",
+                ]);
+                cap_cmd.args(&eff_in_args);
+                cap_cmd
+                    .args([
+                        "-vf",
+                        &rgb_vf,
+                        "-r",
+                        &fps_s,
+                        "-f",
+                        "rawvideo",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-",
+                    ])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let mut cap_child = match cap_cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("[zalo-media] ffmpeg bg capture spawn failed: {e}");
+                        return;
+                    }
+                };
+                let Some(mut cap_stdout) = cap_child.stdout.take() else {
+                    let _ = cap_child.kill();
+                    let _ = cap_child.wait();
+                    return;
+                };
+                *child_in_cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(cap_child);
+
+                // Đọc khung đầu tiên trước khi khởi chạy encoder: nếu avfoundation trên macOS
+                // từ chối pixel_format (0 khung), tự động chuyển sang ứng viên kế tiếp.
+                if cap_stdout.read_exact(&mut frame).is_err() {
+                    if let Some(mut c) = child_in_cell
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    {
+                        let _ = c.kill();
+                        let _ = c.wait();
+                    }
+                    continue;
+                }
+                if stop2.load(Ordering::Relaxed) {
+                    break;
+                }
+
+                let mut enc_cmd = Command::new(&ffmpeg_bin);
+                apply_no_window(&mut enc_cmd);
+                enc_cmd
+                    .args([
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-f",
+                        "rawvideo",
+                        "-pix_fmt",
+                        "rgb24",
+                        "-video_size",
+                        &size_s,
+                        "-framerate",
+                        &fps_s,
+                        "-i",
+                        "-",
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "ultrafast",
+                        "-tune",
+                        "zerolatency",
+                        "-profile:v",
+                        "baseline",
+                        "-level",
+                        "3.1",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-g",
+                        &gop,
+                        "-keyint_min",
+                        &keyint_min,
+                        "-force_key_frames",
+                        "expr:gte(t,n_forced*1.5)",
+                        "-x264-params",
+                        "aud=1:repeat-headers=1:annexb=1:bframes=0:scenecut=0:rc-lookahead=0:sync-lookahead=0:slices=1:threads=1:vbv-maxrate=750:vbv-bufsize=400",
+                        "-b:v",
+                        "600k",
+                        "-maxrate",
+                        "750k",
+                        "-bufsize",
+                        "400k",
+                        "-flush_packets",
+                        "1",
+                        "-f",
+                        "h264",
+                        "-",
+                    ])
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                let mut enc_child = match enc_cmd.spawn() {
+                    Ok(c) => c,
+                    Err(e) => {
+                        eprintln!("[zalo-media] ffmpeg bg encoder spawn failed: {e}");
+                        if let Some(mut c) = child_in_cell
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .take()
+                        {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                        }
+                        return;
+                    }
+                };
+                let Some(mut enc_stdin) = enc_child.stdin.take() else {
+                    let _ = enc_child.kill();
+                    let _ = enc_child.wait();
+                    return;
+                };
+                let Some(mut enc_stdout) = enc_child.stdout.take() else {
+                    let _ = enc_child.kill();
+                    let _ = enc_child.wait();
+                    return;
+                };
+                *child_out_cell.lock().unwrap_or_else(|e| e.into_inner()) = Some(enc_child);
+
+                let stop_reader = stop2.clone();
+                let tx_reader = tx.clone();
+                let reader_handle = thread::spawn(move || {
+                    let mut parser = AnnexBParser::new();
+                    let mut buf = [0u8; 8192];
+                    loop {
+                        if stop_reader.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        match enc_stdout.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => {
+                                for nal in parser.push(&buf[..n]) {
+                                    if tx_reader.send(nal).is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for nal in parser.flush() {
+                        let _ = tx_reader.send(nal);
+                    }
+                });
+
+                // Gửi khung đầu tiên đã đọc thành công rồi tiếp tục vòng lặp chính.
+                bg_proc.process_rgb24_in_place(&mut frame, width, height);
+                if enc_stdin.write_all(&frame).is_ok() {
+                    while !stop2.load(Ordering::Relaxed) {
+                        if cap_stdout.read_exact(&mut frame).is_err() {
+                            break;
+                        }
+                        if stop2.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        bg_proc.process_rgb24_in_place(&mut frame, width, height);
+                        if enc_stdin.write_all(&frame).is_err() {
+                            break;
+                        }
+                    }
+                }
+                drop(enc_stdin);
+                if let Some(mut c) = child_in_cell
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                if let Some(mut c) = child_out_cell
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .take()
+                {
+                    let _ = c.kill();
+                    let _ = c.wait();
+                }
+                let _ = reader_handle.join();
+                break;
+            }
+        });
+        Ok(Self { nals: rx, stop, child, child_aux })
     }
 
     /// Capture màn hình / cửa sổ Linux qua PipeWire fd + node_id do xdg-desktop-portal
@@ -720,7 +1125,7 @@ impl VideoCapture {
                 let _ = tx.send(nal);
             }
         });
-        Ok(Self { nals: rx, stop, child })
+        Ok(Self { nals: rx, stop, child, child_aux: Arc::new(Mutex::new(None)) })
     }
 
     /// Fallback capture màn hình X11 (`ffmpeg -f x11grab`) cho môi trường không có portal ScreenCast.
@@ -797,7 +1202,7 @@ impl VideoCapture {
                 let _ = tx.send(nal);
             }
         });
-        Ok(Self { nals: rx, stop, child })
+        Ok(Self { nals: rx, stop, child, child_aux: Arc::new(Mutex::new(None)) })
     }
 
     /// Capture màn hình trên Windows (`ffmpeg -f gdigrab -i desktop`) → H.264 Annex-B baseline single-slice.
@@ -948,12 +1353,26 @@ impl VideoCapture {
                 let _ = tx.send(nal);
             }
         });
-        Ok(Self { nals: rx, stop, child })
+        Ok(Self { nals: rx, stop, child, child_aux: Arc::new(Mutex::new(None)) })
     }
 
     pub fn stop(&self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(mut c) = self.child.lock().unwrap().take() {
+        if let Some(mut c) = self
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(mut c) = self
+            .child_aux
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
             let _ = c.kill();
             let _ = c.wait();
         }
@@ -961,6 +1380,187 @@ impl VideoCapture {
 }
 
 impl Drop for VideoCapture {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Định dạng khung xem trước webcam: JPEG (khi không tách nền) hoặc RGB24 trực tiếp
+/// (khi tách nền AI bật để loại bỏ hoàn toàn bước nén/giải mã JPEG thừa).
+pub enum WebcamPreviewFrame {
+    Jpeg(Vec<u8>),
+    Rgb24(Vec<u8>),
+}
+
+/// Xem trước webcam nhẹ cho Cài đặt: `ffmpeg` xuất thẳng MJPEG (hoặc RGB24 qua bộ tách nền AI
+/// thuần Rust khi bật làm mờ/thay phông nền). `stop()`/Drop kill tiến trình ngay để tắt đèn LED webcam.
+pub struct WebcamPreviewCapture {
+    stop: Arc<AtomicBool>,
+    child: Arc<Mutex<Option<Child>>>,
+    worker: Option<thread::JoinHandle<()>>,
+}
+
+impl WebcamPreviewCapture {
+    pub fn start<F>(
+        device: &str,
+        width: u32,
+        height: u32,
+        fps: u32,
+        filter: WebcamFilter,
+        mirror: bool,
+        on_frame: F,
+    ) -> Result<Self, VideoError>
+    where
+        F: Fn(u32, u32, Vec<u8>) + Send + 'static,
+    {
+        Self::start_with_bg(device, width, height, fps, filter, mirror, None, move |w, h, frame| {
+            if let WebcamPreviewFrame::Jpeg(jpg) = frame {
+                on_frame(w, h, jpg);
+            }
+        })
+    }
+
+    pub fn start_with_bg<F>(
+        device: &str,
+        width: u32,
+        height: u32,
+        fps: u32,
+        filter: WebcamFilter,
+        mirror: bool,
+        bg: Option<crate::bg_effect::WebcamBackgroundConfig>,
+        on_frame: F,
+    ) -> Result<Self, VideoError>
+    where
+        F: Fn(u32, u32, WebcamPreviewFrame) + Send + 'static,
+    {
+        let bg_processor = match bg.filter(|c| c.mode.needs_segmentation()) {
+            Some(cfg) => Some(
+                crate::bg_effect::BackgroundProcessor::from_config(&cfg, width, height)
+                    .map_err(VideoError::Msg)?,
+            ),
+            None => None,
+        };
+        let (in_args, vf_opt) =
+            camera_input_and_filter_args(std::env::consts::OS, device, width, height, false);
+        let fps_s = fps.max(1).to_string();
+        let mut cmd = Command::new(ffmpeg_executable());
+        apply_no_window(&mut cmd);
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error"]);
+        cmd.args(&in_args);
+
+        let use_rgb24 = bg_processor.is_some();
+        if use_rgb24 {
+            let rgb_vf = build_rgb24_webcam_vf(vf_opt.as_deref(), filter, mirror, width, height);
+            cmd.args([
+                "-vf",
+                &rgb_vf,
+                "-r",
+                &fps_s,
+                "-f",
+                "rawvideo",
+                "-pix_fmt",
+                "rgb24",
+                "-",
+            ]);
+        } else {
+            let combined_vf = build_webcam_vf(vf_opt.as_deref(), filter, mirror);
+            if let Some(vf) = combined_vf.as_deref() {
+                cmd.args(["-vf", vf]);
+            }
+            cmd.args(["-r", &fps_s, "-f", "mjpeg", "-q:v", "6", "-"]);
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        let mut child = cmd.spawn()?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| VideoError::Msg("ffmpeg thiếu stdout".into()))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let child_cell = Arc::new(Mutex::new(Some(child)));
+        let stop_thread = stop.clone();
+        let worker = thread::spawn(move || {
+            if let Some(mut proc) = bg_processor {
+                let frame_bytes = (width as usize) * (height as usize) * 3;
+                let mut frame = vec![0u8; frame_bytes];
+                while !stop_thread.load(Ordering::Relaxed) {
+                    if stdout.read_exact(&mut frame).is_err() {
+                        break;
+                    }
+                    if stop_thread.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    proc.process_rgb24_in_place(&mut frame, width, height);
+                    if stop_thread.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    on_frame(width, height, WebcamPreviewFrame::Rgb24(frame.clone()));
+                }
+                return;
+            }
+            let mut acc: Vec<u8> = Vec::new();
+            let mut buf = [0u8; 16_384];
+            loop {
+                if stop_thread.load(Ordering::Relaxed) {
+                    break;
+                }
+                // Giới hạn buffer 4 MB chống OOM khi ffmpeg/luồng ra lỗi.
+                if acc.len() > 4 * 1024 * 1024 {
+                    acc.clear();
+                }
+                let n = match stdout.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => n,
+                };
+                acc.extend_from_slice(&buf[..n]);
+                loop {
+                    let Some(soi) = acc.windows(2).position(|w| w == [0xFF, 0xD8]) else {
+                        if acc.len() > 1 {
+                            acc.drain(..acc.len() - 1);
+                        }
+                        break;
+                    };
+                    if soi > 0 {
+                        acc.drain(..soi);
+                    }
+                    let Some(eoi) = acc[2..]
+                        .windows(2)
+                        .position(|w| w == [0xFF, 0xD9])
+                        .map(|p| p + 2)
+                    else {
+                        break;
+                    };
+                    let end = eoi + 2;
+                    let frame: Vec<u8> = acc.drain(..end).collect();
+                    if stop_thread.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    on_frame(width, height, WebcamPreviewFrame::Jpeg(frame));
+                }
+            }
+        });
+        Ok(Self { stop, child: child_cell, worker: Some(worker) })
+    }
+
+    pub fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(mut c) = self
+            .child
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+impl Drop for WebcamPreviewCapture {
     fn drop(&mut self) {
         self.stop();
     }
@@ -1253,6 +1853,59 @@ mod tests {
         assert_eq!(
             parse_avfoundation_screen_index(sample).as_deref(),
             Some("1:none")
+        );
+    }
+
+    #[test]
+    fn webcam_filter_keys_roundtrip_and_rejects_injection() {
+        assert_eq!(WebcamFilter::ALL.len(), 6);
+        assert_eq!(
+            WebcamFilter::ALL.iter().map(|f| f.as_key()).collect::<Vec<_>>(),
+            vec!["none", "bright", "warm", "cool", "soft_skin", "mono"]
+        );
+        for f in WebcamFilter::ALL {
+            assert_eq!(WebcamFilter::from_key(f.as_key()), *f, "key={}", f.as_key());
+        }
+        assert_eq!(WebcamFilter::from_key("  BRIGHT "), WebcamFilter::Bright);
+        assert_eq!(WebcamFilter::from_key("Soft_Skin"), WebcamFilter::SoftSkin);
+        // Chuỗi lạ / tiêm -vf tự do → fallback None tuyệt đối.
+        assert_eq!(WebcamFilter::from_key(""), WebcamFilter::None);
+        assert_eq!(WebcamFilter::from_key("unknown"), WebcamFilter::None);
+        assert_eq!(
+            WebcamFilter::from_key("eq=brightness=1;hflip"),
+            WebcamFilter::None
+        );
+        assert_eq!(
+            WebcamFilter::from_key("bright,eq=contrast=2"),
+            WebcamFilter::None
+        );
+        assert_eq!(WebcamFilter::None.ffmpeg_vf(), None);
+        assert_eq!(
+            WebcamFilter::Mono.ffmpeg_vf(),
+            Some("hue=s=0")
+        );
+    }
+
+    #[test]
+    fn build_webcam_vf_combines_base_mirror_filter_in_order() {
+        assert_eq!(build_webcam_vf(None, WebcamFilter::None, false), None);
+        assert_eq!(build_webcam_vf(Some(""), WebcamFilter::None, false), None);
+        assert_eq!(build_webcam_vf(Some("  "), WebcamFilter::None, false), None);
+        assert_eq!(
+            build_webcam_vf(Some("scale=640:480"), WebcamFilter::None, false).as_deref(),
+            Some("scale=640:480")
+        );
+        assert_eq!(
+            build_webcam_vf(None, WebcamFilter::None, true).as_deref(),
+            Some("hflip")
+        );
+        assert_eq!(
+            build_webcam_vf(None, WebcamFilter::Mono, false).as_deref(),
+            Some("hue=s=0")
+        );
+        assert_eq!(
+            build_webcam_vf(Some("scale=640:480"), WebcamFilter::Bright, true).as_deref(),
+            Some("scale=640:480,hflip,eq=brightness=0.10:contrast=1.08:saturation=1.08")
         );
     }
 }

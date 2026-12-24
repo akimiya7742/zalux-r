@@ -81,6 +81,10 @@ pub fn position_is_sane(x: i32, y: i32, monitors: &[Rect]) -> bool {
     })
 }
 
+pub fn default_true() -> bool {
+    true
+}
+
 /// 4 câu phản hồi nhanh mặc định khi từ chối cuộc gọi (giống Zalux Studio).
 pub fn default_quick_replies() -> Vec<String> {
     vec![
@@ -372,6 +376,9 @@ pub struct ShellSettings {
     pub hide_delivered: bool,
     /// Zalux Studio · Riêng tư: chặn gửi tín hiệu "Đã xem".
     pub hide_seen: bool,
+    /// Bật lọc ồn micro RNNoise khi gọi thoại/video (mặc định: bật).
+    #[serde(default = "default_true")]
+    pub call_noise_suppression: bool,
     /// Zalux Studio · Phản hồi nhanh khi từ chối cuộc gọi đến.
     pub quick_reply_enabled: bool,
     /// Tối đa 5 câu trả lời mẫu.
@@ -470,6 +477,7 @@ impl Default for ShellSettings {
             hide_typing: false,
             hide_delivered: false,
             hide_seen: false,
+            call_noise_suppression: true,
             quick_reply_enabled: true,
             quick_replies: default_quick_replies(),
             quick_react_default: "/-heart".to_string(),
@@ -542,6 +550,7 @@ impl ShellSettings {
                 | "hide_typing"
                 | "hide_delivered"
                 | "hide_seen"
+                | "call_noise_suppression"
                 | "quick_reply_enabled"
                 | "allow_unencrypted_storage"
                 | "account_display_seen"
@@ -568,6 +577,7 @@ impl ShellSettings {
                         "hide_typing" => out.hide_typing = b,
                         "hide_delivered" => out.hide_delivered = b,
                         "hide_seen" => out.hide_seen = b,
+                        "call_noise_suppression" => out.call_noise_suppression = b,
                         "allow_unencrypted_storage" => out.allow_unencrypted_storage = b,
                         "account_display_seen" => out.account_display_seen = b,
                         "sidebar_collapsed" => out.sidebar_collapsed = b,
@@ -900,6 +910,14 @@ impl ShellSettings {
     }
 }
 
+/// Đồng bộ cờ lọc ồn RNNoise toàn cục (`zalo-media`) với settings hiện hành
+/// để bật/tắt trong Cài đặt có hiệu lực ngay cả giữa cuộc gọi.
+fn sync_call_noise_suppression(enabled: bool) {
+    // Bin không phụ thuộc trực tiếp `zalo-media`; facade `zalo_app::call`
+    // re-export đúng `zalo_media::audio::set_noise_suppression_enabled`.
+    zalo_app::call::set_noise_suppression_enabled(enabled);
+}
+
 pub fn load_shell_settings(dir: &Path) -> ShellSettings {
     fs::read_to_string(shell_settings_path(dir))
         .ok()
@@ -919,6 +937,10 @@ pub fn load_shell_settings(dir: &Path) -> ShellSettings {
             serde_json::from_value::<ShellSettings>(json).ok()
         })
         .map(ShellSettings::sanitized)
+        .map(|s| {
+            sync_call_noise_suppression(s.call_noise_suppression);
+            s
+        })
         .unwrap_or_default()
 }
 
@@ -973,6 +995,7 @@ fn settings_mutex() -> &'static std::sync::Mutex<ShellSettings> {
                 }
             }
         }
+        sync_call_noise_suppression(st.call_noise_suppression);
         std::sync::Mutex::new(st)
     })
 }
@@ -1142,6 +1165,7 @@ pub fn update_settings(patch: &serde_json::Value) -> ShellSettings {
         }
         Err(_) => ShellSettings::default().merged_with_patch(patch),
     };
+    sync_call_noise_suppression(merged.call_noise_suppression);
     if patch.get("sound").is_some() && !merged.sound {
         crate::system::sound::stop_ringtone_loop();
     }
@@ -1460,6 +1484,7 @@ mod tests {
             hide_typing: true,
             hide_delivered: false,
             hide_seen: true,
+            call_noise_suppression: false,
             quick_reply_enabled: true,
             quick_replies: vec!["Đang bận".into()],
             quick_react_default: "/-heart".into(),
@@ -1499,7 +1524,7 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         let obj = v.as_object().unwrap();
-        assert_eq!(obj.len(), 44);
+        assert_eq!(obj.len(), 45);
         // 5 trường mới (S5) serialize/deserialize chuẩn.
         assert_eq!(v["screenshot_default_send"], false);
         assert_eq!(v["screenshot_show_loupe"], false);
@@ -1541,6 +1566,7 @@ mod tests {
         assert_eq!(v["ringtone"], "ringtone-a.mp3");
         assert_eq!(v["hide_typing"], true);
         assert_eq!(v["hide_seen"], true);
+        assert_eq!(v["call_noise_suppression"], false);
         assert_eq!(v["quick_reply_enabled"], true);
         let back: ShellSettings = serde_json::from_str(&json).unwrap();
         assert_eq!(back, s);

@@ -1486,6 +1486,14 @@ struct DevicePrefs {
     speaker: String,
     #[serde(default)]
     camera: String,
+    #[serde(default)]
+    camera_filter: String,
+    #[serde(default)]
+    camera_mirror: bool,
+    #[serde(default)]
+    camera_bg_mode: String,
+    #[serde(default)]
+    camera_bg_image: String,
 }
 
 fn device_prefs_path(data_dir: &std::path::Path) -> std::path::PathBuf {
@@ -1518,6 +1526,64 @@ pub fn saved_audio_device_prefs(data_dir: &std::path::Path) -> (String, String) 
 
 pub fn saved_camera_device_pref(data_dir: &std::path::Path) -> String {
     load_device_prefs(data_dir).camera
+}
+
+/// Bộ lọc webcam + lật gương đã lưu (chuẩn hoá qua whitelist
+/// `WebcamFilter`: file cũ không có hai trường này → `("none", false)`).
+pub fn saved_camera_filter_pref(data_dir: &std::path::Path) -> (String, bool) {
+    let prefs = load_device_prefs(data_dir);
+    (
+        zalo_media::video::WebcamFilter::from_key(&prefs.camera_filter)
+            .as_key()
+            .to_string(),
+        prefs.camera_mirror,
+    )
+}
+
+/// Lưu bộ lọc webcam + lật gương vào `zcall-devices.json`, validate filter
+/// bằng whitelist `WebcamFilter` (chuỗi lạ/injection → `"none"`).
+pub fn save_camera_filter_pref(data_dir: &std::path::Path, filter: &str, mirror: bool) {
+    let mut prefs = load_device_prefs(data_dir);
+    prefs.camera_filter = zalo_media::video::WebcamFilter::from_key(filter)
+        .as_key()
+        .to_string();
+    prefs.camera_mirror = mirror;
+    let path = device_prefs_path(data_dir);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(s) = serde_json::to_string_pretty(&prefs) {
+        let _ = std::fs::write(path, s);
+    }
+}
+
+/// Chế độ phông nền AI webcam + đường dẫn ảnh nền tuỳ chọn đã lưu
+/// (chuẩn hoá qua whitelist `WebcamBackground`: file cũ không có → `("none", "")`).
+pub fn saved_camera_background_pref(data_dir: &std::path::Path) -> (String, String) {
+    let prefs = load_device_prefs(data_dir);
+    (
+        zalo_media::bg_effect::WebcamBackground::from_key(&prefs.camera_bg_mode)
+            .as_key()
+            .to_string(),
+        prefs.camera_bg_image.trim().to_string(),
+    )
+}
+
+/// Lưu chế độ phông nền webcam + ảnh nền tuỳ chọn vào `zcall-devices.json`,
+/// chuẩn hoá chế độ qua whitelist `WebcamBackground`.
+pub fn save_camera_background_pref(data_dir: &std::path::Path, mode: &str, image_path: &str) {
+    let mut prefs = load_device_prefs(data_dir);
+    prefs.camera_bg_mode = zalo_media::bg_effect::WebcamBackground::from_key(mode)
+        .as_key()
+        .to_string();
+    prefs.camera_bg_image = image_path.trim().to_string();
+    let path = device_prefs_path(data_dir);
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(s) = serde_json::to_string_pretty(&prefs) {
+        let _ = std::fs::write(path, s);
+    }
 }
 
 pub fn preferred_camera_device(data_dir: &std::path::Path) -> String {
@@ -3558,6 +3624,52 @@ mod tests {
         let ok_stop = set_screen_share(&core, false).await.expect("stop khi có call phải Ok");
         assert_eq!(ok_stop["sharing_screen"], false);
         assert!(matches!(cmd_rx.try_recv(), Ok(Cmd::ScreenShareStop)));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_device_prefs_without_camera_filter_default_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "zalo-app-device-prefs-legacy-{}-{}",
+            std::process::id(),
+            now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        // File cũ chỉ có mic/speaker/camera — thiếu camera_filter/camera_mirror
+        // không được lỗi và phải về mặc định rỗng/false.
+        std::fs::write(
+            dir.join("zcall-devices.json"),
+            r#"{"mic":"mic-a","speaker":"spk-a","camera":"/dev/video0"}"#,
+        )
+        .unwrap();
+        let prefs = load_device_prefs(&dir);
+        assert_eq!(prefs.mic, "mic-a");
+        assert_eq!(prefs.camera_filter, "");
+        assert!(!prefs.camera_mirror);
+        assert_eq!(saved_camera_filter_pref(&dir), ("none".to_string(), false));
+
+        // Lưu filter lạ/injection → chuẩn hoá về whitelist "none"; filter hợp lệ giữ nguyên.
+        save_camera_filter_pref(&dir, "eq=brightness=9;rm", true);
+        assert_eq!(saved_camera_filter_pref(&dir), ("none".to_string(), true));
+        save_camera_filter_pref(&dir, " Warm ", true);
+        assert_eq!(saved_camera_filter_pref(&dir), ("warm".to_string(), true));
+        // Phông nền cũng tương thích ngược + lọc whitelist.
+        assert_eq!(
+            saved_camera_background_pref(&dir),
+            ("none".to_string(), String::new())
+        );
+        save_camera_background_pref(&dir, "bad;cmd", "/tmp/bg.png");
+        assert_eq!(
+            saved_camera_background_pref(&dir),
+            ("none".to_string(), "/tmp/bg.png".to_string())
+        );
+        save_camera_background_pref(&dir, " Blur_Strong ", "/tmp/office.jpg");
+        assert_eq!(
+            saved_camera_background_pref(&dir),
+            ("blur_strong".to_string(), "/tmp/office.jpg".to_string())
+        );
+        assert_eq!(load_device_prefs(&dir).mic, "mic-a", "không mất pref cũ khi lưu filter");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

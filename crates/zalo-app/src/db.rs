@@ -5287,6 +5287,15 @@ fn merge_call_content(old: &str, new: &str) -> String {
             .unwrap_or_default()
     }
 
+    /// Tập nhóm đã rời cần **ẩn** khỏi sidebar (`left_at > 0`).
+    /// Giá trị `0` đánh dấu người dùng rời nhóm nhưng chọn **giữ lại hội thoại để xem lại**.
+    pub fn hidden_left_groups(&self) -> std::collections::HashSet<String> {
+        self.left_groups()
+            .into_iter()
+            .filter_map(|(id, ts)| (ts > 0).then_some(id))
+            .collect()
+    }
+
     fn save_left_groups(&self, left: &std::collections::HashMap<String, i64>) {
         if let Ok(s) = serde_json::to_string(left) {
             self.set_setting("left_groups", &s);
@@ -5299,7 +5308,33 @@ fn merge_call_content(old: &str, new: &str) -> String {
             return;
         }
         let mut left = self.left_groups();
-        left.insert(id.to_string(), left_at_ms);
+        left.insert(id.to_string(), left_at_ms.max(1));
+        self.save_left_groups(&left);
+    }
+
+    /// Đánh dấu nhóm đã rời nhưng người dùng chọn giữ lại hội thoại để xem lại tin cũ (`0`).
+    pub fn mark_group_left_keep_visible(&self, id: &str) {
+        let id = id.trim();
+        if id.is_empty() || id == "0" {
+            return;
+        }
+        let mut left = self.left_groups();
+        left.insert(id.to_string(), 0);
+        self.save_left_groups(&left);
+    }
+
+    /// Dùng cho sự kiện WS `leave` (từ thiết bị khác hoặc echo): chỉ ẩn nếu người dùng trên máy
+    /// này không chủ động chọn giữ lại hội thoại (`0`).
+    pub fn mark_group_left_if_not_kept(&self, id: &str, left_at_ms: i64) {
+        let id = id.trim();
+        if id.is_empty() || id == "0" {
+            return;
+        }
+        let mut left = self.left_groups();
+        if left.get(id).copied() == Some(0) {
+            return;
+        }
+        left.insert(id.to_string(), left_at_ms.max(1));
         self.save_left_groups(&left);
     }
 
@@ -5312,7 +5347,8 @@ fn merge_call_content(old: &str, new: &str) -> String {
         let mut left = self.left_groups();
         let before = left.len();
         left.retain(|id, left_at| {
-            !joined.contains(id) || fetch_started_ms.saturating_sub(*left_at) < SERVER_LAG_MS
+            !joined.contains(id)
+                || (*left_at > 0 && fetch_started_ms.saturating_sub(*left_at) < SERVER_LAG_MS)
         });
         if left.len() != before {
             self.save_left_groups(&left);
@@ -9929,6 +9965,15 @@ mod tests {
         let left = db.left_groups();
         assert!(!left.contains_key("111"));
         assert!(left.contains_key("222"));
+
+        // Rời nhóm nhưng chọn giữ lại hội thoại để xem lại: không bị ẩn bởi echo WS `leave`.
+        db.mark_group_left_keep_visible("333");
+        assert!(!db.hidden_left_groups().contains("333"));
+        db.mark_group_left_if_not_kept("333", 1_100_000);
+        assert!(!db.hidden_left_groups().contains("333"));
+        // Xoá hội thoại về sau sẽ ẩn hẳn nhóm.
+        db.mark_group_left("333", 1_120_000);
+        assert!(db.hidden_left_groups().contains("333"));
     }
 
     #[test]

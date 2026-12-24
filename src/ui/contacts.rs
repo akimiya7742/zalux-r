@@ -1269,12 +1269,14 @@ impl ContactsPaneView {
                                         true,
                                         pal,
                                         move |_, cx| {
-                                            social_actions::group_leave_now(
-                                                st_leave.clone(),
-                                                gid_leave.clone(),
-                                                gname_leave.clone(),
-                                                cx,
-                                            );
+                                            st_leave.update(cx, |s, cx| {
+                                                s.confirm_thread_act = Some((
+                                                    gid_leave.clone(),
+                                                    "leave".to_string(),
+                                                    gname_leave.clone(),
+                                                ));
+                                                cx.notify();
+                                            });
                                         },
                                     )),
                             ),

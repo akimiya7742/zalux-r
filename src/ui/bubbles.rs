@@ -4215,7 +4215,20 @@ fn render_photo_album(
 
 fn file_ext_label(title: &str, url: &str) -> String {
     let pick = |s: &str| {
-        let base = s.split('?').next().unwrap_or(s);
+        // Chuỗi là URL → CHỈ nhìn URL path, không bao giờ lấy đuôi hostname
+        // (`*.dlfl.vn` → `VN`) làm định dạng file (#220).
+        let owned_path: String;
+        let base: &str = if s.contains("://") {
+            match reqwest::Url::parse(s.trim()) {
+                Ok(u) => {
+                    owned_path = u.path().to_string();
+                    &owned_path
+                }
+                Err(_) => s.split(['?', '#']).next().unwrap_or(s),
+            }
+        } else {
+            s.split(['?', '#']).next().unwrap_or(s)
+        };
         let seg = base.rsplit('/').next().unwrap_or(base);
         seg.rsplit_once('.')
             .map(|(_, e)| e.trim().to_ascii_uppercase())
@@ -8151,6 +8164,26 @@ fn render_mention_rich_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_ext_label_uses_path_only_never_host() {
+        assert_eq!(file_ext_label("[HD] Bao cao Q4.pdf", ""), "PDF");
+        assert_eq!(file_ext_label("bao.cao.2026.v1.pdf", ""), "PDF");
+        assert_eq!(file_ext_label("tai_lieu.pdf", "https://f45-zpg-r.dlfl.vn/abc123"), "PDF");
+        assert_eq!(
+            file_ext_label("", "https://f45-zpg-r.dlfl.vn/path/Bao%20cao.pdf?sig=1"),
+            "PDF"
+        );
+        assert_eq!(
+            file_ext_label("", "https://f45-zpg-r.dlfl.vn/abc123noext"),
+            "FILE",
+            "fallback từ href không đuôi phải là FILE, không phải VN (hostname)"
+        );
+        assert_eq!(
+            file_ext_label("https://f45-zpg-r.dlfl.vn/abc123", ""),
+            "FILE"
+        );
+    }
 
     #[test]
     fn parse_bankcard_html_extracts_bin_account_bank_and_holder() {

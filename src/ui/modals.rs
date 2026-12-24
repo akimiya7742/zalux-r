@@ -157,6 +157,9 @@ pub struct GlobalModalsView {
     label_color_idx: usize,
     label_edit_id: Option<i64>,
     label_saving: bool,
+    // ConfirmThreadModal (tuỳ chọn khi rời nhóm)
+    leave_silent: bool,
+    leave_delete_chat: bool,
     _subs: Vec<Subscription>,
 }
 
@@ -302,6 +305,10 @@ impl GlobalModalsView {
             if !s.label_manager_open {
                 this.label_edit_id = None;
                 this.label_saving = false;
+            }
+            if s.confirm_thread_act.is_none() {
+                this.leave_silent = false;
+                this.leave_delete_chat = true;
             }
             cx.notify();
         }));
@@ -529,6 +536,8 @@ impl GlobalModalsView {
             label_color_idx: 4,
             label_edit_id: None,
             label_saving: false,
+            leave_silent: false,
+            leave_delete_chat: true,
             _subs: subs,
         }
     }
@@ -2643,9 +2652,12 @@ impl GlobalModalsView {
         name: String,
         lang: Lang,
         pal: Palette,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let is_leave = act == "leave";
         let is_disperse = act == "disperse";
+        let leave_silent = self.leave_silent;
+        let leave_delete_chat = self.leave_delete_chat;
         let title = if is_disperse {
             t(lang, "Giải tán nhóm", "Disband group")
         } else if is_leave {
@@ -2683,6 +2695,82 @@ impl GlobalModalsView {
         let st3 = self.store.clone();
         let st_ok = self.store.clone();
 
+        let mut body = div()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(div().text_size(px(13.0)).text_color(pal.text2).child(desc));
+
+        if is_leave {
+            body = body.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .id("confirm-leave-silent")
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.leave_silent = !this.leave_silent;
+                                cx.notify();
+                            }))
+                            .child(render_check_box(leave_silent, pal))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .text_color(pal.text)
+                                    .child(t(lang, "Rời nhóm trong im lặng", "Leave silently")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("confirm-leave-delete-chat")
+                            .flex()
+                            .items_start()
+                            .gap(px(8.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.leave_delete_chat = !this.leave_delete_chat;
+                                cx.notify();
+                            }))
+                            .child(div().mt(px(1.0)).child(render_check_box(leave_delete_chat, pal)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(pal.text)
+                                            .child(t(
+                                                lang,
+                                                "Xoá hội thoại sau khi rời",
+                                                "Delete conversation after leaving",
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .text_color(pal.muted)
+                                            .child(t(
+                                                lang,
+                                                "Bỏ chọn để giữ lại tin nhắn cũ và xem lại khi cần",
+                                                "Uncheck to keep past messages for review",
+                                            )),
+                                    ),
+                            ),
+                    ),
+            );
+        }
+
         let card = div()
             .w(px(460.0))
             .rounded(px(14.0))
@@ -2700,69 +2788,65 @@ impl GlobalModalsView {
                 });
             }))
             .child(
-                div()
-                    .p(px(16.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .child(div().text_size(px(13.0)).text_color(pal.text2).child(desc))
-                    .child(
-                        div()
-                            .pt(px(10.0))
-                            .border_t_1()
-                            .border_color(pal.border)
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(8.0))
-                            .child(action_btn(
-                                "confirm-th-cancel",
-                                t(lang, "Huỷ", "Cancel"),
-                                false,
-                                false,
-                                pal,
-                                move |_, cx| {
-                                    st3.update(cx, |s, cx| {
-                                        s.confirm_thread_act = None;
-                                        cx.notify();
-                                    });
-                                },
-                            ))
-                            .child(action_btn(
-                                "confirm-th-ok",
-                                confirm_lbl,
-                                true,
-                                true,
-                                pal,
-                                move |_, cx| {
-                                    st_ok.update(cx, |s, cx| {
-                                        s.confirm_thread_act = None;
-                                        cx.notify();
-                                    });
-                                    if is_disperse {
-                                        social_actions::group_disperse_now(
-                                            st_ok.clone(),
-                                            tid.clone(),
-                                            name.clone(),
-                                            cx,
-                                        );
-                                    } else if is_leave {
-                                        social_actions::group_leave_now(
-                                            st_ok.clone(),
-                                            tid.clone(),
-                                            name.clone(),
-                                            cx,
-                                        );
-                                    } else {
-                                        social_actions::delete_thread_now(
-                                            st_ok.clone(),
-                                            tid.clone(),
-                                            cx,
-                                        );
-                                    }
-                                },
-                            )),
-                    ),
+                body.child(
+                    div()
+                        .pt(px(10.0))
+                        .border_t_1()
+                        .border_color(pal.border)
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.0))
+                        .child(action_btn(
+                            "confirm-th-cancel",
+                            t(lang, "Huỷ", "Cancel"),
+                            false,
+                            false,
+                            pal,
+                            move |_, cx| {
+                                st3.update(cx, |s, cx| {
+                                    s.confirm_thread_act = None;
+                                    cx.notify();
+                                });
+                            },
+                        ))
+                        .child(action_btn(
+                            "confirm-th-ok",
+                            confirm_lbl,
+                            true,
+                            true,
+                            pal,
+                            move |_, cx| {
+                                st_ok.update(cx, |s, cx| {
+                                    s.confirm_thread_act = None;
+                                    cx.notify();
+                                });
+                                if is_disperse {
+                                    social_actions::group_disperse_now(
+                                        st_ok.clone(),
+                                        tid.clone(),
+                                        name.clone(),
+                                        cx,
+                                    );
+                                } else if is_leave {
+                                    social_actions::group_leave_with_options_now(
+                                        st_ok.clone(),
+                                        tid.clone(),
+                                        name.clone(),
+                                        leave_silent,
+                                        leave_delete_chat,
+                                        cx,
+                                    );
+                                } else {
+                                    social_actions::delete_thread_now(
+                                        st_ok.clone(),
+                                        tid.clone(),
+                                        cx,
+                                    );
+                                }
+                            },
+                        )),
+                ),
             );
 
         modal_backdrop(
@@ -5048,7 +5132,7 @@ impl Render for GlobalModalsView {
             layers.push(self.render_hide_conv_modal(tid, name, lang, pal, window, cx));
         }
         if let Some((tid, act, name)) = confirm_thread_act {
-            layers.push(self.render_confirm_thread_modal(tid, act, name, lang, pal));
+            layers.push(self.render_confirm_thread_modal(tid, act, name, lang, pal, cx));
         }
         if let Some(glp) = group_link_preview {
             layers.push(self.render_group_link_preview_modal(glp, lang, pal, cx));

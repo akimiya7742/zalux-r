@@ -1577,7 +1577,19 @@ pub fn group_kick_member_now(
     .detach();
 }
 
+#[allow(dead_code)]
 pub fn group_leave_now(store: Entity<AppStore>, gid: String, name: String, cx: &mut App) {
+    group_leave_with_options_now(store, gid, name, false, true, cx);
+}
+
+pub fn group_leave_with_options_now(
+    store: Entity<AppStore>,
+    gid: String,
+    name: String,
+    silent: bool,
+    delete_chat: bool,
+    cx: &mut App,
+) {
     let (logged_in, sess_gen) = {
         let s = store.read(cx);
         (s.logged_in, s.session_gen)
@@ -1587,23 +1599,38 @@ pub fn group_leave_now(store: Entity<AppStore>, gid: String, name: String, cx: &
     }
     cx.spawn(async move |cx: &mut AsyncApp| {
         let gid_bg = gid.clone();
-        let res = spawn_bg(async move { api::group_leave(&gid_bg, false).await }).await;
+        let res = spawn_bg(async move {
+            api::group_leave_with_options(&gid_bg, silent, delete_chat).await
+        })
+        .await;
         match res {
             Ok(Ok(())) => {
                 let valid = store.update(cx, |s, cx| {
                     if !s.logged_in || s.session_gen != sess_gen {
                         return false;
                     }
-                    s.threads.retain(|t| t.id != gid);
-                    s.sync_unread_badge();
-                    if s.active.as_deref() == Some(gid.as_str()) {
-                        s.active = None;
-                        s.show_info = false;
+                    if delete_chat {
+                        s.threads.retain(|t| t.id != gid);
+                        s.sync_unread_badge();
+                        if s.active.as_deref() == Some(gid.as_str()) {
+                            s.active = None;
+                            s.show_info = false;
+                        }
+                        s.group_info_cache.remove(&gid);
+                        if s.group_info.id == gid {
+                            s.group_info = api::GroupInfo::default();
+                        }
                     }
                     let msg = if s.lang().is_en() {
-                        format!("Left group {name}")
+                        if delete_chat {
+                            format!("Left group and deleted chat {name}")
+                        } else {
+                            format!("Left group {name} (kept chat history)")
+                        }
+                    } else if delete_chat {
+                        format!("Đã rời nhóm và xoá hội thoại {name}")
                     } else {
-                        format!("Đã rời nhóm {name}")
+                        format!("Đã rời nhóm {name} (giữ lại tin nhắn cũ)")
                     };
                     s.show_toast(msg, false, cx);
                     true

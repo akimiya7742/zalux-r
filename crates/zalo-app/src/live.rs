@@ -2155,7 +2155,13 @@ fn dispatch_group_event(
         && !effective_me_uid.is_empty()
         && ev.update_members.iter().any(|(uid, _)| uid == effective_me_uid)
     {
-        core.db.mark_group_left(&ev.group_id, ev.ts);
+        // Dùng đồng hồ cục bộ nhất quán với `groups_fetch_started` trong `chat.rs`
+        // để tránh lệch đồng hồ giữa máy chủ và thiết bị làm cửa sổ 60s bị bỏ qua sớm.
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(ev.ts);
+        core.db.mark_group_left_if_not_kept(&ev.group_id, now_ms);
     }
 
     let names_map = core.db.user_names();

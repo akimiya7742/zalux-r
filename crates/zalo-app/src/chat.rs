@@ -3263,12 +3263,27 @@ impl AppCore {
     }
 
     /// Ghim/bỏ ghim hội thoại trong sidebar (`pinconvers/updatev2`).
+    /// Không gửi trường `"tab"` (máy chủ bỏ qua lệnh bỏ ghim nếu gửi thừa `tab`, #224/#228),
+    /// đồng thời chuẩn hoá tiền tố `g`/`u` tránh ghép trùng `ggroup_...`.
     pub async fn set_pin_conversation(&self, thread_id: &str, pinned: bool) -> Result<Value, String> {
         let parts = self.session_parts()?;
         let mut ctx: Context = parts.ctx;
         ctx.api_type = PC_API_TYPE;
         ctx.api_version = PC_API_VERSION;
-        let prefix = if self.is_group(thread_id) { "g" } else { "u" };
+        let is_group = self.is_group(thread_id);
+        let clean = normalize_group_id(thread_id);
+        let clean = clean
+            .strip_prefix('g')
+            .filter(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+            .or_else(|| {
+                clean
+                    .strip_prefix('u')
+                    .filter(|r| !r.is_empty() && r.chars().all(|c| c.is_ascii_digit()))
+            })
+            .unwrap_or(&clean)
+            .to_string();
+        let prefix = if is_group { "g" } else { "u" };
+        let wire_id = format!("{prefix}{clean}");
         let host = zalo_core::api::resolve_host(&self.service_map_value(), &["conversation"])
             .unwrap_or_else(|| "https://tt-convers-wpa.chat.zalo.me".to_string());
         let r = zalo_core::api::pc_post(
@@ -3278,14 +3293,21 @@ impl AppCore {
             "/api/pinconvers/updatev2",
             &json!({
                 "actionType": if pinned { 1 } else { 2 },
-                "conversations": [format!("{prefix}{thread_id}")],
+                "conversations": [&wire_id],
             }),
             Some(&parts.cookies),
         )
         .await
         .map_err(|e| e.to_string());
         if r.is_ok() {
-            self.db.set_conversation_flags(thread_id, None, None, Some(pinned), None);
+            if !clean.is_empty() {
+                self.db
+                    .set_conversation_flags(&clean, None, None, Some(pinned), None);
+            }
+            if thread_id != clean {
+                self.db
+                    .set_conversation_flags(thread_id, None, None, Some(pinned), None);
+            }
         }
         r
     }
@@ -3905,6 +3927,10 @@ impl AppCore {
         self.db
             .delete_thread_local(thread_id, cutoff, guard.db_gen)
             .map_err(|e| format!("Chưa xoá được lịch sử trên máy: {e}"))?;
+        let norm_gid = normalize_group_id(thread_id);
+        if self.db.left_groups().contains_key(&norm_gid) {
+            self.db.mark_group_left(&norm_gid, unix_ms());
+        }
         Ok(r)
     }
 
@@ -6633,17 +6659,29 @@ impl AppCore {
 
     /// Rời nhóm (`POST /api/group/leave`).
     pub async fn group_leave(&self, group_id: &str, silent: bool) -> Result<Value, String> {
+        self.group_leave_with_options(group_id, silent, true).await
+    }
+
+    /// Rời nhóm kèm tuỳ chọn `silent` (rời im lặng) và `delete_chat` (xoá hội thoại & lịch sử
+    /// trên thiết bị này sau khi rời; `false` = giữ lại hội thoại để xem lại tin nhắn cũ).
+    pub async fn group_leave_with_options(
+        &self,
+        group_id: &str,
+        silent: bool,
+        delete_chat: bool,
+    ) -> Result<Value, String> {
         let grid = normalize_group_id(group_id);
         if grid.is_empty() {
             return Err("Thiếu id nhóm".into());
         }
+        let guard = self.session_guard();
         let parts = self.session_parts()?;
         let mut ctx: Context = parts.ctx;
         ctx.api_type = PC_API_TYPE;
         ctx.api_version = PC_API_VERSION;
         let host = zalo_core::api::resolve_host(&self.service_map_value(), &["group"])
             .unwrap_or_else(|| "https://tt-group-wpa.chat.zalo.me".to_string());
-        zalo_core::api::pc_post(
+        let res = zalo_core::api::pc_post(
             &ctx,
             &parts.secret,
             &host,
@@ -6657,8 +6695,19 @@ impl AppCore {
             Some(&parts.cookies),
         )
         .await
-        .map_err(|e| e.to_string())
-        .inspect(|_| self.db.mark_group_left(&grid, unix_ms()))
+        .map_err(|e| e.to_string())?;
+
+        if delete_chat {
+            self.db.mark_group_left(&grid, unix_ms());
+            if self.delete_conversation(&grid).await.is_err() && self.check_session_guard(&guard) {
+                if let Ok(cutoff) = self.db.thread_delete_cutoff(&grid) {
+                    let _ = self.db.delete_thread_local(&grid, cutoff, guard.db_gen);
+                }
+            }
+        } else {
+            self.db.mark_group_left_keep_visible(&grid);
+        }
+        Ok(res)
     }
 
     /// Giải tán nhóm (`POST /api/group/disperse` — chỉ trưởng nhóm).

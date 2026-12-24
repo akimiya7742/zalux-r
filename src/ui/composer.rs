@@ -667,10 +667,18 @@ fn compute_mention_candidates(
     }
 }
 
+/// Có cần gọi `ed.set_decorations` hay không (#218): chỉ bỏ qua khi trước đó
+/// không có decoration nào và đợt này cũng rỗng — tránh nhiễu khung hình thừa
+/// khi OpenKey macOS bơm chuỗi synthetic Backspace + ký tự nhanh lúc gõ thường.
+pub(crate) fn should_apply_editor_decorations(had_decorations: bool, next_empty: bool) -> bool {
+    had_decorations || !next_empty
+}
+
 fn sync_editor_decorations(
     store: &Entity<AppStore>,
     input: &Entity<TextareaState>,
     last_emoji_spans: &mut Vec<(std::ops::Range<usize>, String)>,
+    had_decorations: &std::cell::Cell<bool>,
     cx: &mut App,
 ) {
     let (fmt, theme, draft, is_group, members) = {
@@ -700,9 +708,13 @@ fn sync_editor_decorations(
             decs.push(TextDecoration::new(start..end, hs));
         }
     }
-    input.update(cx, |ed, cx| {
-        ed.set_decorations(decs, cx);
-    });
+    let next_empty = decs.is_empty();
+    if should_apply_editor_decorations(had_decorations.get(), next_empty) {
+        input.update(cx, |ed, cx| {
+            ed.set_decorations(decs, cx);
+        });
+    }
+    had_decorations.set(!next_empty);
     sync_composer_emoji_tokens(input, last_emoji_spans, cx);
 }
 
@@ -799,6 +811,9 @@ pub struct ComposerView {
     emoji_tokens_synced: bool,
     /// Chữ ký emoji token của lần đồng bộ gần nhất để chặn `set_tokens` thừa khi gõ tiếng Việt (#196).
     last_emoji_spans: Vec<(std::ops::Range<usize>, String)>,
+    /// Đợt đồng bộ gần nhất có decoration khác rỗng hay không (#218): chặn
+    /// `set_decorations` thừa khi gõ chữ thường (OpenKey macOS), dùng chung cho cả nút định dạng.
+    had_editor_decorations: std::rc::Rc<std::cell::Cell<bool>>,
     /// Menu `Chọn tệp / Chọn thư mục` mở từ nút kẹp giấy.
     attach_menu_open: bool,
     attach_menu_gen: u64,
@@ -878,6 +893,7 @@ impl ComposerView {
                         &store_in,
                         &input,
                         &mut this.last_emoji_spans,
+                        &this.had_editor_decorations,
                         cx,
                     );
 
@@ -969,6 +985,7 @@ impl ComposerView {
                         store,
                         &this.draft_input.clone(),
                         &mut this.last_emoji_spans,
+                        &this.had_editor_decorations,
                         cx,
                     );
                     // Khi chèn emoji từ Emoji Picker cũng lập tức gợi ý sticker khớp cảm xúc!
@@ -983,6 +1000,9 @@ impl ComposerView {
                     // để lần đồng bộ kế tiếp áp đúng emoji span của nháp mới (hoặc không chạm
                     // `set_tokens` khi nháp mới không có emoji nào, #196).
                     this.last_emoji_spans.clear();
+                    if next.is_empty() {
+                        this.had_editor_decorations.set(false);
+                    }
                     this.suppress_change = true;
                     this.draft_input.update(cx, |s, cx| {
                         if next.is_empty() {
@@ -999,6 +1019,7 @@ impl ComposerView {
                             store,
                             &this.draft_input.clone(),
                             &mut this.last_emoji_spans,
+                            &this.had_editor_decorations,
                             cx,
                         );
                     }
@@ -1031,6 +1052,7 @@ impl ComposerView {
             last_placeholder_key: (fmt_open, lang.is_en()),
             emoji_tokens_synced: false,
             last_emoji_spans: init_emoji_spans,
+            had_editor_decorations: std::rc::Rc::new(std::cell::Cell::new(false)),
             attach_menu_open: false,
             attach_menu_gen: 0,
             attach_menu_closed_at: None,
@@ -1191,6 +1213,7 @@ impl ComposerView {
     }
 
     fn set_draft_and_focus(&mut self, next: String, window: &mut Window, cx: &mut Context<Self>) {
+        let next_empty = next.is_empty();
         self.suppress_change = true;
         self.draft_input.update(cx, |s, cx| {
             if next.is_empty() {
@@ -1215,9 +1238,12 @@ impl ComposerView {
         });
         // Văn bản vừa được đặt thay thế hoàn toàn: reset chữ ký token cũ trước khi đồng bộ (#196).
         self.last_emoji_spans.clear();
+        if next_empty {
+            self.had_editor_decorations.set(false);
+        }
         let store = self.store.clone();
         let input = self.draft_input.clone();
-        sync_editor_decorations(&store, &input, &mut self.last_emoji_spans, cx);
+        sync_editor_decorations(&store, &input, &mut self.last_emoji_spans, &self.had_editor_decorations, cx);
         cx.notify();
     }
 
@@ -1246,6 +1272,7 @@ impl ComposerView {
         input: &Entity<TextareaState>,
         op: FmtOp,
         last_emoji_spans: &mut Vec<(std::ops::Range<usize>, String)>,
+        had_decorations: &std::cell::Cell<bool>,
         cx: &mut App,
     ) {
         let sel = input.read(cx).selected_range();
@@ -1255,7 +1282,7 @@ impl ComposerView {
             s.persist_composer_fmt_prefs();
             cx.notify();
         });
-        sync_editor_decorations(store, input, last_emoji_spans, cx);
+        sync_editor_decorations(store, input, last_emoji_spans, had_decorations, cx);
     }
 
     /// Tab / Shift+Tab trên dòng bullet/numbered: tăng/giảm depth thụt lề.
@@ -1298,7 +1325,7 @@ impl ComposerView {
                 ed.set_selected_range(new_sel, cx);
                 ed.focus(window, cx);
             });
-            sync_editor_decorations(&self.store, &self.draft_input, &mut self.last_emoji_spans, cx);
+            sync_editor_decorations(&self.store, &self.draft_input, &mut self.last_emoji_spans, &self.had_editor_decorations, cx);
             true
         } else {
             false
@@ -1340,7 +1367,7 @@ impl ComposerView {
                 ed.set_selected_range(new_caret..new_caret, cx);
                 ed.focus(window, cx);
             });
-            sync_editor_decorations(&self.store, &self.draft_input, &mut self.last_emoji_spans, cx);
+            sync_editor_decorations(&self.store, &self.draft_input, &mut self.last_emoji_spans, &self.had_editor_decorations, cx);
             true
         } else {
             false
@@ -1353,6 +1380,7 @@ impl ComposerView {
         mode: u8,
         window: &mut Window,
         last_emoji_spans: &mut Vec<(std::ops::Range<usize>, String)>,
+        had_decorations: &std::cell::Cell<bool>,
         cx: &mut App,
     ) {
         let sel = input.read(cx).selected_range();
@@ -1370,13 +1398,14 @@ impl ComposerView {
             ed.set_selected_range(new_sel, cx);
             ed.focus(window, cx);
         });
-        sync_editor_decorations(store, input, last_emoji_spans, cx);
+        sync_editor_decorations(store, input, last_emoji_spans, had_decorations, cx);
     }
 
     fn clear_fmt_selection(
         store: &Entity<AppStore>,
         input: &Entity<TextareaState>,
         last_emoji_spans: &mut Vec<(std::ops::Range<usize>, String)>,
+        had_decorations: &std::cell::Cell<bool>,
         cx: &mut App,
     ) {
         let sel = input.read(cx).selected_range();
@@ -1386,7 +1415,7 @@ impl ComposerView {
             s.persist_composer_fmt_prefs();
             cx.notify();
         });
-        sync_editor_decorations(store, input, last_emoji_spans, cx);
+        sync_editor_decorations(store, input, last_emoji_spans, had_decorations, cx);
     }
 
     fn move_mention_selection(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
@@ -1492,6 +1521,7 @@ impl ComposerView {
                     &self.draft_input,
                     FmtOp::ToggleBold,
                     &mut self.last_emoji_spans,
+                    &self.had_editor_decorations,
                     cx,
                 );
             } else if key.eq_ignore_ascii_case("i") {
@@ -1502,6 +1532,7 @@ impl ComposerView {
                     &self.draft_input,
                     FmtOp::ToggleItalic,
                     &mut self.last_emoji_spans,
+                    &self.had_editor_decorations,
                     cx,
                 );
             } else if key.eq_ignore_ascii_case("u") {
@@ -1512,6 +1543,7 @@ impl ComposerView {
                     &self.draft_input,
                     FmtOp::ToggleUnderline,
                     &mut self.last_emoji_spans,
+                    &self.had_editor_decorations,
                     cx,
                 );
             }
@@ -2553,6 +2585,17 @@ impl ComposerView {
         let spans_l2 = self.last_emoji_spans.clone();
         let spans_clr = self.last_emoji_spans.clone();
         let spans_base = self.last_emoji_spans.clone();
+        // Chia sẻ trực tiếp cờ decoration với các nút định dạng (#218) để tránh lệch trạng thái.
+        let had_shared = self.had_editor_decorations.clone();
+        let had_b = had_shared.clone();
+        let had_i = had_shared.clone();
+        let had_u = had_shared.clone();
+        let had_s = had_shared.clone();
+        let had_f13 = had_shared.clone();
+        let had_f18 = had_shared.clone();
+        let had_l1 = had_shared.clone();
+        let had_l2 = had_shared.clone();
+        let had_clr = had_shared.clone();
 
         let mut colors_row = div().flex().items_center().gap(px(4.0));
         for &(hex_code, vi, en, rgb_opt) in FMT_COLORS {
@@ -2569,6 +2612,7 @@ impl ComposerView {
             let st_c = self.store.clone();
             let in_c = self.draft_input.clone();
             let spans_c = spans_base.clone();
+            let had_c = had_shared.clone();
             let val = if hex_code.is_empty() {
                 None
             } else {
@@ -2599,6 +2643,7 @@ impl ComposerView {
                             &in_c,
                             FmtOp::SetColor(val.clone()),
                             &mut snap,
+                            &had_c,
                             cx,
                         );
                     })
@@ -2628,7 +2673,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |_, cx| {
                     let mut snap = spans_b.clone();
-                    Self::apply_fmt_op(&st_b, &in_b, FmtOp::ToggleBold, &mut snap, cx)
+                    Self::apply_fmt_op(&st_b, &in_b, FmtOp::ToggleBold, &mut snap, &had_b, cx)
                 }),
             ))
             .child(fmt_btn(
@@ -2642,7 +2687,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |_, cx| {
                     let mut snap = spans_i.clone();
-                    Self::apply_fmt_op(&st_i, &in_i, FmtOp::ToggleItalic, &mut snap, cx)
+                    Self::apply_fmt_op(&st_i, &in_i, FmtOp::ToggleItalic, &mut snap, &had_i, cx)
                 }),
             ))
             .child(fmt_btn(
@@ -2656,7 +2701,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |_, cx| {
                     let mut snap = spans_u.clone();
-                    Self::apply_fmt_op(&st_u, &in_u, FmtOp::ToggleUnderline, &mut snap, cx)
+                    Self::apply_fmt_op(&st_u, &in_u, FmtOp::ToggleUnderline, &mut snap, &had_u, cx)
                 }),
             ))
             .child(fmt_btn(
@@ -2670,7 +2715,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |_, cx| {
                     let mut snap = spans_s.clone();
-                    Self::apply_fmt_op(&st_s, &in_s, FmtOp::ToggleStrike, &mut snap, cx)
+                    Self::apply_fmt_op(&st_s, &in_s, FmtOp::ToggleStrike, &mut snap, &had_s, cx)
                 }),
             ))
             .child(fmt_btn(
@@ -2701,7 +2746,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |_, cx| {
                     let mut snap = spans_f13.clone();
-                    Self::apply_fmt_op(&st_f13, &in_f13, FmtOp::ToggleFontSize(13), &mut snap, cx)
+                    Self::apply_fmt_op(&st_f13, &in_f13, FmtOp::ToggleFontSize(13), &mut snap, &had_f13, cx)
                 }),
             ))
             .child(fmt_btn(
@@ -2715,7 +2760,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |_, cx| {
                     let mut snap = spans_f18.clone();
-                    Self::apply_fmt_op(&st_f18, &in_f18, FmtOp::ToggleFontSize(18), &mut snap, cx)
+                    Self::apply_fmt_op(&st_f18, &in_f18, FmtOp::ToggleFontSize(18), &mut snap, &had_f18, cx)
                 }),
             ))
             .child(sep())
@@ -2734,7 +2779,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |window, cx| {
                     let mut snap = spans_l1.clone();
-                    Self::toggle_fmt_list(&st_l1, &in_l1, 1, window, &mut snap, cx)
+                    Self::toggle_fmt_list(&st_l1, &in_l1, 1, window, &mut snap, &had_l1, cx)
                 }),
             ))
             .child(fmt_btn(
@@ -2748,7 +2793,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |window, cx| {
                     let mut snap = spans_l2.clone();
-                    Self::toggle_fmt_list(&st_l2, &in_l2, 2, window, &mut snap, cx)
+                    Self::toggle_fmt_list(&st_l2, &in_l2, 2, window, &mut snap, &had_l2, cx)
                 }),
             ))
             // Quick symbols toggle
@@ -2799,7 +2844,7 @@ impl ComposerView {
                     .into_any_element(),
                 Box::new(move |_, cx| {
                     let mut snap = spans_clr.clone();
-                    Self::clear_fmt_selection(&st_clr, &in_clr, &mut snap, cx);
+                    Self::clear_fmt_selection(&st_clr, &in_clr, &mut snap, &had_clr, cx);
                 }),
             ));
 
@@ -2850,6 +2895,7 @@ impl ComposerView {
                                 &this.store.clone(),
                                 &this.draft_input.clone(),
                                 &mut this.last_emoji_spans,
+                                &this.had_editor_decorations,
                                 cx,
                             );
                         }))
@@ -3087,6 +3133,7 @@ impl ComposerView {
                                 &this.store.clone(),
                                 &this.draft_input.clone(),
                                 &mut this.last_emoji_spans,
+                                &this.had_editor_decorations,
                                 cx,
                             );
                         } else {
@@ -3100,6 +3147,7 @@ impl ComposerView {
                                 &this.store.clone(),
                                 &this.draft_input.clone(),
                                 &mut this.last_emoji_spans,
+                                &this.had_editor_decorations,
                                 cx,
                             );
                         }
@@ -3547,13 +3595,15 @@ impl Render for ComposerView {
                             this.last_emoji_spans.clear();
                             let st = this.store.clone();
                             let inp = this.draft_input.clone();
-                            sync_editor_decorations(&st, &inp, &mut this.last_emoji_spans, cx);
+                            sync_editor_decorations(&st, &inp, &mut this.last_emoji_spans, &this.had_editor_decorations, cx);
                         });
                         if synced.is_err() {
+                            let had_fallback = std::cell::Cell::new(true);
                             sync_editor_decorations(
                                 &store_paste,
                                 &input_paste,
                                 &mut Vec::new(),
+                                &had_fallback,
                                 cx,
                             );
                         }
@@ -3773,6 +3823,17 @@ mod tests {
         assert!(should_apply_composer_tokens(&one, &shifted));
         let other = vec![(3usize..5usize, "pos-heart".to_string())];
         assert!(should_apply_composer_tokens(&one, &other));
+    }
+
+    #[test]
+    fn should_apply_editor_decorations_skips_empty_when_none_before() {
+        // Gõ thường (OpenKey): chưa từng có decoration và đợt này vẫn rỗng
+        // -> không gọi `set_decorations` thừa (#218).
+        assert!(!should_apply_editor_decorations(false, true));
+        // Có decoration mới hoặc cần xoá decoration cũ -> phải áp.
+        assert!(should_apply_editor_decorations(false, false));
+        assert!(should_apply_editor_decorations(true, true));
+        assert!(should_apply_editor_decorations(true, false));
     }
 
 }

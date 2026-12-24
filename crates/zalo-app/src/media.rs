@@ -2791,11 +2791,25 @@ fn media_from_rows(rows: Vec<(String, String, String)>) -> Value {
 }
 
 fn file_ext_badge(title: &str, href: &str) -> String {
-    let from_title = Path::new(title)
+    // Title dạng URL → chỉ lấy đuôi từ URL path; fallback href cũng chỉ
+    // nhìn path — tuyệt đối không nhận đuôi hostname (`.vn`) làm badge (#220).
+    let title_path: String;
+    let title_for_ext: &str = if title.contains("://") {
+        match url::Url::parse(title.trim()) {
+            Ok(u) => {
+                title_path = u.path().to_string();
+                &title_path
+            }
+            Err(_) => title,
+        }
+    } else {
+        title
+    };
+    let from_title = Path::new(title_for_ext)
         .extension()
         .and_then(|e| e.to_str())
         .map(|s| s.trim().to_ascii_uppercase())
-        .filter(|s| !s.is_empty() && s.len() <= 5);
+        .filter(|s| !s.is_empty() && s.len() <= 5 && s.chars().all(|c| c.is_ascii_alphanumeric()));
     if let Some(ext) = from_title {
         return ext;
     }
@@ -2804,7 +2818,7 @@ fn file_ext_badge(title: &str, href: &str) -> String {
             .extension()
             .and_then(|e| e.to_str())
             .map(|s| s.trim().to_ascii_uppercase())
-            .filter(|s| !s.is_empty() && s.len() <= 5)
+            .filter(|s| !s.is_empty() && s.len() <= 5 && s.chars().all(|c| c.is_ascii_alphanumeric()))
         {
             return ext;
         }
@@ -3581,6 +3595,20 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn file_ext_badge_never_uses_hostname() {
+        assert_eq!(file_ext_badge("[HD] Bao cao Q4.pdf", ""), "PDF");
+        assert_eq!(file_ext_badge("bao.cao.2026.v1.pdf", ""), "PDF");
+        assert_eq!(
+            file_ext_badge("", "https://f45-zpg-r.dlfl.vn/abc123noext"),
+            "FILE"
+        );
+        assert_eq!(
+            file_ext_badge("", "https://f45-zpg-r.dlfl.vn/path/Bao%20cao.pdf?sig=1"),
+            "PDF"
+        );
+    }
 
     #[test]
     fn next_available_download_path_increments_on_collision() {

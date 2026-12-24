@@ -9911,7 +9911,7 @@ dependencies = [
 
 [[package]]
 name = "zalux-r"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "ab_glyph",
  "anyhow",

@@ -25,6 +25,7 @@ use crate::i18n::{Lang, t};
 use crate::reaction::{
     can_send_reaction, my_reaction, norm_icon, reaction_people, reaction_preview, reaction_total,
 };
+use crate::ui::icons::{IconKind, icon};
 use crate::ui::theme::{Palette, hex, hexa};
 
 // ---------------------------------------------------------------------------
@@ -444,6 +445,12 @@ pub fn render_reaction_pills(
 
         let quick_size = if large { 30.0 } else { 23.0 };
         let quick_glyph = if large { 17.0 } else { 13.5 };
+        // A colored glyph reads as "already reacted", so stay neutral until the user reacts.
+        let quick_icon = if has_my_react {
+            render_reaction_glyph_for_store(store, &quick_code, quick_glyph, cx)
+        } else {
+            icon(IconKind::Smile, quick_glyph, pal.muted)
+        };
         let quick_btn = div()
             .id(btn_id)
             .size(px(quick_size))
@@ -476,7 +483,7 @@ pub fn render_reaction_pills(
                     cx.notify();
                 });
             })
-            .child(render_reaction_glyph_for_store(store, &quick_code, quick_glyph, cx));
+            .child(quick_icon);
 
         row = row.child(quick_btn);
     }

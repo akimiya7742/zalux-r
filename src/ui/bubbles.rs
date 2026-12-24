@@ -2832,9 +2832,12 @@ fn render_hover_toolbar(
             Box::new(move |_, _, cx| {
                 st_fwd.update(cx, |s, cx| {
                     s.close_popovers();
-                    s.forward_batch = None;
+                    let is_group = s.active_thread().is_some_and(|t| t.group);
+                    let run = crate::ui::rows::media_run_for_idx(&s.messages, is_group, idx);
+                    let album = run.len() > 1;
                     s.forward_media = None;
-                    s.forward_for = Some(idx);
+                    s.forward_for = (!album).then_some(idx);
+                    s.forward_batch = album.then_some(run);
                     s.forward_search.clear();
                     cx.notify();
                 });

@@ -137,9 +137,80 @@ fn locks_dir(root: &Path) -> PathBuf {
     crate::profile::runtime_dir(root).join("media-locks")
 }
 
+/// Chuẩn hoá tên/đường dẫn thiết bị về dạng chuẩn theo hệ điều hành để băm khoá nhất quán:
+/// - `""` hoặc `"default"` → giải sang `default_resolved` (nếu có) trước khi chuẩn hoá.
+/// - Linux: canonicalize symlink `/dev/...` (vd `/dev/v4l/by-id/...` → `/dev/video0`).
+/// - Windows (Camera): đồng nhất `"Integrated Camera"` và `"video=Integrated Camera"`.
+/// - macOS (Camera): đồng nhất `"0"` và `"0:none"`.
+pub fn normalize_device_id_for_os(
+    os: &str,
+    kind: MediaDeviceKind,
+    device: &str,
+    default_resolved: Option<&str>,
+) -> String {
+    let raw = device.trim();
+    let effective = if raw.is_empty() || raw.eq_ignore_ascii_case("default") {
+        match default_resolved
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))
+        {
+            Some(resolved) => resolved,
+            None => return "default".to_string(),
+        }
+    } else {
+        raw
+    };
+
+    match kind {
+        MediaDeviceKind::Camera => match os {
+            "windows" => {
+                let low = effective.to_ascii_lowercase();
+                if let Some(rest) = low.strip_prefix("video=") {
+                    format!("video={}", rest.trim())
+                } else {
+                    format!("video={low}")
+                }
+            }
+            "macos" => {
+                let low = effective.to_ascii_lowercase();
+                low.strip_suffix(":none").unwrap_or(&low).trim().to_string()
+            }
+            _ => {
+                // Linux/Unix: nếu là đường dẫn `/dev/...` tồn tại thật (vd symlink `/dev/v4l/by-id/...`),
+                // giải về đường dẫn vật lý `/dev/videoN` để mọi cách chỉ định đều ra cùng một khoá.
+                if effective.starts_with("/dev/") {
+                    if let Ok(canon) = fs::canonicalize(effective) {
+                        return canon.to_string_lossy().to_ascii_lowercase();
+                    }
+                }
+                effective.to_ascii_lowercase()
+            }
+        },
+        MediaDeviceKind::Microphone => effective.to_ascii_lowercase(),
+    }
+}
+
+/// Giải tên thiết bị (kể cả `""` hoặc `"default"`) về ID/đường dẫn chuẩn của thiết bị thực tế trên OS hiện hành.
+pub fn resolve_canonical_device(kind: MediaDeviceKind, device: &str) -> String {
+    let raw = device.trim();
+    let default_resolved = if raw.is_empty() || raw.eq_ignore_ascii_case("default") {
+        match kind {
+            MediaDeviceKind::Camera => Some(crate::call_video::camera_device()),
+            MediaDeviceKind::Microphone => Some(crate::call_engine::system_default_audio_devices().0),
+        }
+    } else {
+        None
+    };
+    normalize_device_id_for_os(
+        std::env::consts::OS,
+        kind,
+        raw,
+        default_resolved.as_deref(),
+    )
+}
+
 fn canonical_device_key(kind: MediaDeviceKind, device: &str) -> String {
-    let norm = device.trim().to_ascii_lowercase();
-    let effective = if norm.is_empty() { "default" } else { norm.as_str() };
+    let effective = normalize_device_id_for_os(std::env::consts::OS, kind, device, None);
     let mut hasher = Sha256::new();
     hasher.update(kind.as_str().as_bytes());
     hasher.update(b":");
@@ -271,7 +342,8 @@ pub fn is_device_held_by_other_profile(
     device: &str,
     self_profile_id: &str,
 ) -> bool {
-    let (lock_path, meta_path) = lock_and_meta_paths(root, kind, device);
+    let resolved = resolve_canonical_device(kind, device);
+    let (lock_path, meta_path) = lock_and_meta_paths(root, kind, &resolved);
     let Ok(file) = OpenOptions::new().read(true).write(true).open(&lock_path) else {
         return false;
     };
@@ -329,7 +401,8 @@ pub fn acquire_device_with_handoff(
     }
 }
 
-/// Tiện ích chiếm quyền dùng thiết bị cho hồ sơ hiện tại (tự tra `root_data_dir()` & nhãn hồ sơ).
+/// Tiện ích chiếm quyền dùng thiết bị cho hồ sơ hiện tại (tự chuẩn hoá thiết bị mặc định → ID/đường dẫn thực
+/// và tra `root_data_dir()` + nhãn hồ sơ).
 pub fn acquire_for_current_profile(
     kind: MediaDeviceKind,
     device: &str,
@@ -340,7 +413,8 @@ pub fn acquire_for_current_profile(
     };
     let profile_id = crate::profile::active_profile_id();
     let label = current_profile_display_label(&root);
-    acquire_device_with_handoff(&root, kind, device, profile_id, &label, allow_handoff).map(Some)
+    let resolved = resolve_canonical_device(kind, device);
+    acquire_device_with_handoff(&root, kind, &resolved, profile_id, &label, allow_handoff).map(Some)
 }
 
 #[cfg(test)]
@@ -419,6 +493,111 @@ mod tests {
         )
         .expect("re-acquire succeeds immediately after drop");
         drop(lease2);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn default_and_explicit_device_ids_normalize_to_same_lock_key() {
+        // Linux: hồ sơ 1 dùng mặc định ("" / "default") giải về "/dev/video0" phải trùng khoá với hồ sơ 2 chọn "/dev/video0".
+        let linux_empty = normalize_device_id_for_os(
+            "linux",
+            MediaDeviceKind::Camera,
+            "",
+            Some("/dev/video0"),
+        );
+        let linux_default = normalize_device_id_for_os(
+            "linux",
+            MediaDeviceKind::Camera,
+            "default",
+            Some("/dev/video0"),
+        );
+        let linux_explicit =
+            normalize_device_id_for_os("linux", MediaDeviceKind::Camera, "/dev/video0", None);
+        assert_eq!(linux_empty, "/dev/video0");
+        assert_eq!(linux_default, linux_explicit);
+        assert_eq!(
+            canonical_device_key(MediaDeviceKind::Camera, &linux_empty),
+            canonical_device_key(MediaDeviceKind::Camera, &linux_explicit)
+        );
+
+        // Kiểm chứng khoá thật: hồ sơ 1 giữ theo kết quả giải mặc định, hồ sơ 2 chọn tường minh → phải bị chặn Busy.
+        let root = temp_root("norm");
+        let lease = try_acquire_device(
+            &root,
+            MediaDeviceKind::Camera,
+            &linux_empty,
+            "default",
+            "Cá nhân",
+        )
+        .expect("profile 1 default camera lease");
+        let busy = try_acquire_device(
+            &root,
+            MediaDeviceKind::Camera,
+            &linux_explicit,
+            "profile-2",
+            "Công việc",
+        )
+        .err()
+        .expect("profile 2 explicit /dev/video0 must collide with profile 1 default");
+        assert_eq!(busy.holder_profile_id(), "default");
+        drop(lease);
+
+        // Windows: "" / "Integrated Camera" / "video=Integrated Camera" cùng chuẩn hoá về "video=integrated camera".
+        let win_empty = normalize_device_id_for_os(
+            "windows",
+            MediaDeviceKind::Camera,
+            "",
+            Some("video=Integrated Camera"),
+        );
+        let win_bare = normalize_device_id_for_os(
+            "windows",
+            MediaDeviceKind::Camera,
+            "Integrated Camera",
+            None,
+        );
+        let win_prefixed = normalize_device_id_for_os(
+            "windows",
+            MediaDeviceKind::Camera,
+            "video=Integrated Camera",
+            None,
+        );
+        assert_eq!(win_empty, "video=integrated camera");
+        assert_eq!(win_empty, win_bare);
+        assert_eq!(win_bare, win_prefixed);
+
+        // macOS: "default" (giải về "0:none") / "0" / "0:none" cùng chuẩn hoá về "0".
+        let mac_default = normalize_device_id_for_os(
+            "macos",
+            MediaDeviceKind::Camera,
+            "default",
+            Some("0:none"),
+        );
+        let mac_idx = normalize_device_id_for_os("macos", MediaDeviceKind::Camera, "0", None);
+        let mac_none =
+            normalize_device_id_for_os("macos", MediaDeviceKind::Camera, "0:none", None);
+        assert_eq!(mac_default, "0");
+        assert_eq!(mac_default, mac_idx);
+        assert_eq!(mac_idx, mac_none);
+
+        // Microphone: "" / "default" giải về tên source hệ thống phải trùng khoá với tên tường minh.
+        let mic_def = normalize_device_id_for_os(
+            "linux",
+            MediaDeviceKind::Microphone,
+            "default",
+            Some("alsa_input.usb-Blue_Yeti-00.mono-fallback"),
+        );
+        let mic_exp = normalize_device_id_for_os(
+            "linux",
+            MediaDeviceKind::Microphone,
+            "alsa_input.usb-Blue_Yeti-00.mono-fallback",
+            None,
+        );
+        assert_eq!(mic_def, mic_exp);
+        assert_eq!(
+            canonical_device_key(MediaDeviceKind::Microphone, &mic_def),
+            canonical_device_key(MediaDeviceKind::Microphone, &mic_exp)
+        );
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -1131,7 +1131,6 @@ pub fn render_avatar_menu_popover(store: &Entity<AppStore>, cx: &mut App) -> Opt
     let uid_p = my_uid;
     let name_p = me_name;
     let av_p = avatar;
-    let st_settings = store.clone();
     let st_logout = store.clone();
 
     let accounts_sec = render_accounts_menu_section(
@@ -1249,36 +1248,6 @@ pub fn render_avatar_menu_popover(store: &Entity<AppStore>, cx: &mut App) -> Opt
                 .flex()
                 .flex_col()
                 .gap(px(2.0))
-                .child(
-                    div()
-                        .id("rail-av-settings")
-                        .w_full()
-                        .px(px(9.0))
-                        .py(px(7.5))
-                        .rounded(px(9.0))
-                        .flex()
-                        .items_center()
-                        .gap(px(9.0))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(pop_hover))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            st_settings.update(cx, |s, cx| {
-                                s.close_popovers();
-                                s.settings_target_tab = None;
-                                s.settings_open = true;
-                                cx.notify();
-                            });
-                        })
-                        .child(icon(IconKind::Settings, 15.0, pal.muted))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(pal.text)
-                                .child(t(lang, "Thiết lập", "Settings")),
-                        ),
-                )
                 .child(
                     div()
                         .id("rail-av-logout")

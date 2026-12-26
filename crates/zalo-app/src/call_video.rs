@@ -123,13 +123,16 @@ pub fn clear_live_frames_prefix(prefix: &str) {
 /// Slot khung hình xem trước webcam trong Cài đặt (MJPEG trực tiếp, không qua H.264).
 pub const SETTINGS_CAM_PREVIEW_SLOT: &str = "settings-cam-preview";
 
-/// Phiên xem trước camera trong Cài đặt: drop sẽ dừng capture (tắt đèn LED)
-/// và xoá khung hình khỏi slot preview.
-pub struct SettingsCameraPreview(zalo_media::video::WebcamPreviewCapture);
+/// Phiên xem trước camera trong Cài đặt: drop sẽ dừng capture (tắt đèn LED),
+/// xoá khung hình khỏi slot preview rồi mới nhả khoá camera liên tiến trình.
+pub struct SettingsCameraPreview {
+    capture: zalo_media::video::WebcamPreviewCapture,
+    _lease: Option<crate::media_lock::MediaDeviceLease>,
+}
 
 impl Drop for SettingsCameraPreview {
     fn drop(&mut self) {
-        self.0.stop();
+        self.capture.stop();
         clear_live_frame(SETTINGS_CAM_PREVIEW_SLOT);
     }
 }
@@ -190,6 +193,19 @@ pub fn start_settings_camera_preview_with_bg(
     bg_mode_key: &str,
     bg_image_path: &str,
 ) -> Result<SettingsCameraPreview, String> {
+    let lease = crate::media_lock::acquire_for_current_profile(
+        crate::media_lock::MediaDeviceKind::Camera,
+        device,
+        false,
+    )
+    .map_err(|busy| {
+        let holder = busy.holder_name();
+        if holder.is_empty() {
+            "Camera đang được dùng bởi một cửa sổ Zalux khác.".to_string()
+        } else {
+            format!("Camera đang được dùng bởi tài khoản {holder}.")
+        }
+    })?;
     let filter = zalo_media::video::WebcamFilter::from_key(filter_key);
     let bg_cfg = webcam_bg_config_for(data_dir, bg_mode_key, bg_image_path);
     let capture = zalo_media::video::WebcamPreviewCapture::start_with_bg(
@@ -213,7 +229,10 @@ pub fn start_settings_camera_preview_with_bg(
         },
     )
     .map_err(|e| e.to_string())?;
-    Ok(SettingsCameraPreview(capture))
+    Ok(SettingsCameraPreview {
+        capture,
+        _lease: lease,
+    })
 }
 
 /// Nén buffer RGBA (`width * height * 4`) sang JPEG 3 kênh RGB thuần Rust (`image` crate).

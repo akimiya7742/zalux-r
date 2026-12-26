@@ -87,6 +87,11 @@ pub fn notify_shared_state_changed() {
     }
 }
 
+/// Đánh thức vòng lặp tray khi tiến trình bắt đầu thoát để nhả khoá Tray Host ngay lập tức.
+pub fn wake_for_quit() {
+    tray_notify().notify_one();
+}
+
 pub fn request_open_thread(thread_id: String) {
     if let Some(tx) = EVENT_TX.get() {
         let _ = tx.send((
@@ -451,20 +456,15 @@ mod platform {
         single_instance::ipc_base_dir().join("zalux-r-tray-host.sock")
     }
 
-    pub fn ping_tray_host() {
-        use std::io::Write as _;
-        use std::os::unix::net::UnixStream;
-        use std::time::Duration;
-
-        let sock = tray_host_socket_path();
-        if let Ok(mut stream) = UnixStream::connect(&sock) {
-            let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-            let _ = stream.write_all(b"REFRESH\n");
-            let _ = stream.flush();
-        }
+    fn tray_host_lock_path() -> std::path::PathBuf {
+        single_instance::ipc_base_dir().join("zalux-r-tray-host.lock")
     }
 
-    fn try_ping_live_tray_host() -> bool {
+    pub fn ping_tray_host() {
+        let _ = try_ping_tray_host();
+    }
+
+    fn try_ping_tray_host() -> bool {
         use std::io::Write as _;
         use std::os::unix::net::UnixStream;
         use std::time::Duration;
@@ -474,19 +474,71 @@ mod platform {
             return false;
         };
         let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
-        let _ = stream.write_all(b"REFRESH\n");
+        if stream.write_all(b"REFRESH\n").is_err() {
+            return false;
+        }
         let _ = stream.flush();
         true
     }
 
-    struct TrayHostSocketGuard(std::path::PathBuf);
-    impl Drop for TrayHostSocketGuard {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
+    /// Chiếm khoá tệp kernel `tray-host.lock` (non-blocking) để chỉ duy nhất 1 tiến trình
+    /// được phép bind `zalux-r-tray-host.sock` và đăng ký DBus SNI tray — triệt tiêu hoàn toàn
+    /// race condition sinh 2 icon tray khi 2 hồ sơ khởi động cùng lúc.
+    pub(super) fn try_acquire_tray_host_lock_at(path: &std::path::Path) -> Option<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(path)
+            .ok()?;
+        match file.try_lock() {
+            Ok(()) => Some(file),
+            Err(_) => None,
         }
     }
 
-    fn bind_tray_host_socket() -> Option<TrayHostSocketGuard> {
+    /// Chờ kernel đánh thức ngay khi tiến trình Tray Host hiện tại nhả `tray-host.lock` (0% CPU/disk polling).
+    fn wait_for_tray_host_lock_at(path: std::path::PathBuf) -> Option<std::fs::File> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .mode(0o600)
+            .open(&path)
+            .ok()?;
+        file.lock().ok()?;
+        Some(file)
+    }
+
+    /// Giữ đồng thời khoá kernel `tray-host.lock` và đường dẫn socket IPC của Tray Host.
+    /// `Drop::drop` xoá socket trước khi `_lock_file` được drop để tiến trình kế tiếp tiếp quản sạch.
+    struct TrayHostGuard {
+        _lock_file: std::fs::File,
+        socket_path: Option<std::path::PathBuf>,
+    }
+
+    impl Drop for TrayHostGuard {
+        fn drop(&mut self) {
+            if let Some(p) = self.socket_path.take() {
+                let _ = std::fs::remove_file(p);
+            }
+        }
+    }
+
+    fn bind_tray_host_socket(lock_file: std::fs::File) -> TrayHostGuard {
         use std::io::Read as _;
         use std::os::unix::fs::PermissionsExt as _;
         use std::os::unix::net::UnixListener;
@@ -496,7 +548,12 @@ mod platform {
         if sock.exists() {
             let _ = std::fs::remove_file(&sock);
         }
-        let listener = UnixListener::bind(&sock).ok()?;
+        let Ok(listener) = UnixListener::bind(&sock) else {
+            return TrayHostGuard {
+                _lock_file: lock_file,
+                socket_path: None,
+            };
+        };
         let _ = std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600));
         std::thread::Builder::new()
             .name("zalux-tray-host-ipc".into())
@@ -517,7 +574,10 @@ mod platform {
                 }
             })
             .ok();
-        Some(TrayHostSocketGuard(sock))
+        TrayHostGuard {
+            _lock_file: lock_file,
+            socket_path: Some(sock),
+        }
     }
 
     fn rgba_to_argb32(rgba: &[u8]) -> Vec<u8> {
@@ -739,26 +799,59 @@ mod platform {
         };
         crate::app::tokio_rt().spawn(async move {
             let notify = tray_notify();
-            // Bầu chọn 1 Tray Host duy nhất trên toàn bộ các cửa sổ hồ sơ Zalux:
-            // nếu đã có một cửa sổ Zalux khác giữ icon Tray, tiến trình này đóng vai trò follower
-            // (không tạo thêm icon thứ 2) và tự động tiếp quản nếu cửa sổ giữ tray thoát.
+            let lock_path = tray_host_lock_path();
+            // Bầu chọn 1 Tray Host duy nhất bằng khoá tệp kernel (`tray-host.lock`):
+            // - Tiến trình chiếm được `try_lock()` mới được bind `zalux-r-tray-host.sock` và đăng ký SNI tray.
+            // - Các tiến trình hồ sơ khác lập tức chuyển sang follower (0 icon trùng) và chờ kernel đánh thức
+            //   qua `lock()` khi host thoát — không polling đĩa định kỳ khi nhàn rỗi.
+            let mut host_lock = try_acquire_tray_host_lock_at(&lock_path);
             loop {
                 if crate::system::is_quitting() {
                     return;
                 }
-                if try_ping_live_tray_host() {
+                let Some(lock_file) = host_lock.take() else {
                     SHARED_TRAY_ALIVE.store(true, ORDERING);
-                    let _ = tokio::time::timeout(
-                        std::time::Duration::from_millis(1500),
-                        notify.notified(),
-                    )
-                    .await;
-                    let _ = BADGE_DIRTY.swap(false, ORDERING);
-                    let _ = MENU_DIRTY.swap(false, ORDERING);
-                    continue;
-                }
+                    // Báo cho Tray Host làm mới menu Tài khoản ngay khi hồ sơ phụ vừa mở
+                    // (thử lại ngắn vài nhịp nếu host vừa chiếm lock và đang bind socket).
+                    for _ in 0..5 {
+                        if try_ping_tray_host() {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                    }
 
-                let _host_guard = bind_tray_host_socket();
+                    let lp = lock_path.clone();
+                    let mut take_over =
+                        tokio::task::spawn_blocking(move || wait_for_tray_host_lock_at(lp));
+                    let inherited = loop {
+                        tokio::select! {
+                            _ = notify.notified() => {
+                                if crate::system::is_quitting() {
+                                    return;
+                                }
+                                let _ = BADGE_DIRTY.swap(false, ORDERING);
+                                let _ = MENU_DIRTY.swap(false, ORDERING);
+                                ping_tray_host();
+                            }
+                            res = &mut take_over => {
+                                break res.ok().flatten();
+                            }
+                        }
+                    };
+                    if crate::system::is_quitting() {
+                        return;
+                    }
+                    if inherited.is_some() {
+                        host_lock = inherited;
+                        continue;
+                    }
+                    // Fallback hiếm gặp nếu không mở được tệp khoá trên hệ thống đọc-chỉ.
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    host_lock = try_acquire_tray_host_lock_at(&lock_path);
+                    continue;
+                };
+
+                let _host_guard = bind_tray_host_socket(lock_file);
                 SHARED_TRAY_ALIVE.store(false, ORDERING);
                 let tray = ZaluxTray {
                     base_rgba: base_rgba.clone(),
@@ -770,19 +863,17 @@ mod platform {
                     Ok(handle) => {
                         TRAY_ALIVE.store(true, ORDERING);
                         note_installed();
+                        // Hoàn toàn event-driven: chỉ đọc trạng thái hồ sơ trên đĩa khi có tín hiệu
+                        // `BADGE_DIRTY`, `MENU_DIRTY` hoặc IPC `REFRESH` từ hồ sơ khác.
                         loop {
+                            notify.notified().await;
                             if crate::system::is_quitting() {
                                 break;
                             }
-                            let _ = tokio::time::timeout(
-                                std::time::Duration::from_secs(3),
-                                notify.notified(),
-                            )
-                            .await;
                             let badge_dirty = BADGE_DIRTY.swap(false, ORDERING);
                             let menu_dirty = MENU_DIRTY.swap(false, ORDERING);
-                            let u = profiles::total_unread_across_profiles(unread_total());
                             if badge_dirty || menu_dirty {
+                                let u = profiles::total_unread_across_profiles(unread_total());
                                 if handle
                                     .update(move |t| {
                                         t.unread = u;
@@ -790,18 +881,6 @@ mod platform {
                                     .await
                                     .is_none()
                                 {
-                                    super::note_tray_unavailable();
-                                    break;
-                                }
-                            } else {
-                                let changed = handle
-                                    .update(move |t| {
-                                        if t.unread != u {
-                                            t.unread = u;
-                                        }
-                                    })
-                                    .await;
-                                if changed.is_none() {
                                     super::note_tray_unavailable();
                                     break;
                                 }
@@ -1705,5 +1784,27 @@ mod tests {
     fn menu_echo_gate_not_armed_before_install() {
         assert!(!menu_event_is_echo(0));
         assert!(!menu_event_is_echo(i64::MAX / 2));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_tray_host_lock_is_exclusive_and_allows_takeover_on_drop() {
+        let dir = std::env::temp_dir().join(format!(
+            "zalux-tray-lock-test-{}-{}",
+            std::process::id(),
+            crate::system::unix_ms()
+        ));
+        let lock_path = dir.join("zalux-r-tray-host.lock");
+        let first = platform::try_acquire_tray_host_lock_at(&lock_path)
+            .expect("first caller acquires tray-host.lock");
+        assert!(
+            platform::try_acquire_tray_host_lock_at(&lock_path).is_none(),
+            "concurrent second caller must fall back to follower"
+        );
+        drop(first);
+        let second = platform::try_acquire_tray_host_lock_at(&lock_path)
+            .expect("second caller can take over immediately after first drops");
+        drop(second);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

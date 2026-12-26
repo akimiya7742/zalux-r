@@ -32,6 +32,7 @@ static QUITTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 
 pub fn mark_quitting() {
     QUITTING.store(true, std::sync::atomic::Ordering::SeqCst);
+    tray::wake_for_quit();
 }
 
 pub fn is_quitting() -> bool {

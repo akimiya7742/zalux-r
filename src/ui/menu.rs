@@ -47,7 +47,6 @@ pub fn menu_h(items: usize, seps: usize) -> f64 {
 
 /// Tính vị trí cho submenu ở tầng gốc cửa sổ: tách ngang 6px sang phải (hoặc lật trái nếu tràn phải)
 /// và kẹp dọc hoàn toàn trong `[EDGE, vh - sub_h - EDGE]`.
-#[allow(clippy::too_many_arguments)]
 pub fn clamp_submenu_pos(
     menu_x: f64,
     menu_y: f64,
@@ -390,8 +389,6 @@ fn ctx_sep(pal: Palette) -> AnyElement {
         .into_any_element()
 }
 
-type HoverCb = Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>;
-
 #[allow(clippy::too_many_arguments)]
 fn ctx_row(
     id: impl Into<ElementId>,
@@ -401,7 +398,7 @@ fn ctx_row(
     has_chevron: bool,
     active: bool,
     pal: Palette,
-    on_hover: Option<HoverCb>,
+    on_hover: Option<Box<dyn Fn(&bool, &mut Window, &mut App) + 'static>>,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
 ) -> AnyElement {
     let fg = if danger {
@@ -1286,7 +1283,7 @@ pub fn render_thread_context_menu(
     let is_other = crate::ui::sidebar::is_other_thread(&thread);
     let mut panel = ctx_panel(mx, my, mw as f32, pal);
 
-    let make_close_mute = |st: Entity<AppStore>| -> HoverCb {
+    let make_close_mute = |st: Entity<AppStore>| -> Box<dyn Fn(&bool, &mut Window, &mut App) + 'static> {
         Box::new(move |hovered, _, cx| {
             if *hovered && st.read(cx).thread_mute_sub {
                 st.update(cx, |s, cx| {
@@ -2885,8 +2882,7 @@ pub fn render_reaction_detail(
         let total = crate::reaction::reaction_total(&m);
         let extra_map = snapshot_react_profiles();
         let mut missing_uids = Vec::new();
-        type ReactPersonRow = (String, String, String, Vec<(String, usize)>);
-        let people: Vec<ReactPersonRow> = raw_people
+        let people: Vec<(String, String, String, Vec<(String, usize)>)> = raw_people
             .into_iter()
             .map(|p| {
                 let (mut name, avatar) = resolve_person_identity(s, &p.uid, &p.name, &extra_map);
@@ -2967,8 +2963,7 @@ pub fn render_reaction_detail(
     }
 
     let filter_code = get_react_filter(idx);
-    type ReactPersonRow = (String, String, String, Vec<(String, usize)>);
-    let filtered_people: Vec<ReactPersonRow> =
+    let filtered_people: Vec<(String, String, String, Vec<(String, usize)>)> =
         if filter_code.is_empty() {
             people
         } else {

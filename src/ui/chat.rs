@@ -60,20 +60,6 @@ enum ChatListEntry {
     BottomPad,
 }
 
-type CachedEntriesKey = (
-    String,
-    usize,
-    u64,
-    String,
-    String,
-    bool,
-    bool,
-    bool,
-    bool,
-    usize,
-    Option<(i64, i64)>,
-);
-
 /// View trung tâm của khung hội thoại (GPUI Entity).
 pub struct ChatPaneView {
     store: Entity<AppStore>,
@@ -93,7 +79,19 @@ pub struct ChatPaneView {
     prev_has_greeting: bool,
     prev_first_msg_id: String,
     /// Bộ nhớ đệm danh sách mục đã gộp (`build_rows`) để tránh tính lại mỗi frame khi cuộn 120Hz+.
-    cached_entries_key: CachedEntriesKey,
+    cached_entries_key: (
+        String,
+        usize,
+        u64,
+        String,
+        String,
+        bool,
+        bool,
+        bool,
+        bool,
+        usize,
+        Option<(i64, i64)>,
+    ),
     cached_entries: Rc<Vec<ChatListEntry>>,
     /// Đánh dấu người dùng đang cuộn lên trên (dùng hiển thị FAB "Xuống cuối").
     is_scrolled_up: bool,

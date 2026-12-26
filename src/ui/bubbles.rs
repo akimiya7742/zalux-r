@@ -2769,11 +2769,10 @@ fn render_hover_toolbar(
     let btn_sz = if compact { 22.0 } else { 24.0 };
     let ico_sz = if compact { 12.5 } else { 13.5 };
 
-    type ToolClickCb = Box<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App)>;
     let tool_btn = |id: String,
                     tooltip: &'static str,
                     kind: IconKind,
-                    on_click: ToolClickCb| {
+                    on_click: Box<dyn Fn(&gpui::MouseDownEvent, &mut Window, &mut App)>| {
         let hover_bg = pal.surface3;
         let st_btn = st_hov_btn.clone();
         div()
@@ -6560,8 +6559,7 @@ fn render_system_note(
         msg.text.clone()
     };
     let hls = system_highlights(&msg.raw);
-    type SystemSegment = (String, Option<(String, u8, String)>);
-    let mut segments: Vec<SystemSegment> = Vec::new();
+    let mut segments: Vec<(String, Option<(String, u8, String)>)> = Vec::new();
     let mut pill_avatars: Vec<(String, String)> = Vec::new();
     let mut rest = text;
     for (name, ty, uid) in &hls {

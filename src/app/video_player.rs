@@ -466,10 +466,8 @@ pub fn probe_video(path: &Path) -> VideoProbe {
         return VideoProbe::default();
     };
 
-    let mut probe = VideoProbe {
-        has_audio: false,
-        ..Default::default()
-    };
+    let mut probe = VideoProbe::default();
+    probe.has_audio = false;
 
     if let Some(dur) = v
         .pointer("/format/duration")

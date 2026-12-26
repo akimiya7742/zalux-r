@@ -399,8 +399,12 @@ pub fn reorder_sticker_packs(store: Entity<AppStore>, from_id: i64, to_id: i64, 
         return;
     }
     let ordered_ids = store.update(cx, |s, cx| {
-        let src_idx = s.sticker_packs.iter().position(|p| p.id == from_id)?;
-        let dst_idx = s.sticker_packs.iter().position(|p| p.id == to_id)?;
+        let Some(src_idx) = s.sticker_packs.iter().position(|p| p.id == from_id) else {
+            return None;
+        };
+        let Some(dst_idx) = s.sticker_packs.iter().position(|p| p.id == to_id) else {
+            return None;
+        };
         let item = s.sticker_packs.remove(src_idx);
         s.sticker_packs.insert(dst_idx, item);
         let ordered_ids: Vec<i64> = s.sticker_packs.iter().map(|p| p.id).collect();

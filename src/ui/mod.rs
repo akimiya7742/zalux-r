@@ -1304,11 +1304,10 @@ fn render_csd_titlebar(title: &str, pal: theme::Palette, window: &Window) -> gpu
             .into_any_element()
     };
 
-    type ClickCb = Box<dyn Fn(&mut Window, &mut App) + 'static>;
     let ctrl_btn = |id: &'static str,
                     glyph: &'static str,
                     danger: bool,
-                    on_click: ClickCb| {
+                    on_click: Box<dyn Fn(&mut Window, &mut App) + 'static>| {
         div()
             .id(id)
             .w(px(36.0))

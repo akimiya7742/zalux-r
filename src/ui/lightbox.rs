@@ -1776,7 +1776,7 @@ impl Render for LightboxView {
             let bar_w = if vid_fs {
                 (avail_w * 0.92).clamp(420.0, 980.0)
             } else {
-                avail_w.clamp(420.0, 860.0).min(avail_w)
+                avail_w.min(860.0).max(420.0).min(avail_w)
             };
             let mut seek_segments = div()
                 .flex_1()

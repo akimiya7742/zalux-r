@@ -2390,14 +2390,14 @@ fn read_name(bytes: &[u8], pos: &mut usize) -> String {
     s.to_ascii_lowercase()
 }
 
-fn attach(stack: &mut [HEl], out: &mut Vec<HN>, el: HEl) {
+fn attach(stack: &mut Vec<HEl>, out: &mut Vec<HN>, el: HEl) {
     match stack.last_mut() {
         Some(parent) => parent.kids.push(HN::El(el)),
         None => out.push(HN::El(el)),
     }
 }
 
-fn push_text(stack: &mut [HEl], out: &mut Vec<HN>, text: &str) {
+fn push_text(stack: &mut Vec<HEl>, out: &mut Vec<HN>, text: &str) {
     let decoded = decode_entities(text);
     // Giữ node chỉ-whitespace (là dấu cách giữa các inline element); span rỗng
     // sẽ bị merge_adjacent loại sau.

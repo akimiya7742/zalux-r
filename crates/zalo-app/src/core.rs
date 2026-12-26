@@ -40,9 +40,6 @@ struct LiveState {
     next_gen: u64,
 }
 
-type WsOutSlot = Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u16, u8, String)>>>>;
-type FriendsRawCache = Arc<Mutex<Option<(std::time::Instant, Vec<Value>)>>>;
-
 #[derive(Clone)]
 pub struct AppCore {
     pub data_dir: PathBuf,
@@ -82,7 +79,8 @@ pub struct AppCore {
     pub(crate) pending_group_gaps: Arc<Mutex<std::collections::HashMap<String, i64>>>,
     /// Kênh gửi lệnh qua WS realtime (cmd, subCmd, body). `None` khi chưa có
     /// kết nối; `request_old_reactions` dùng kênh này để không cần await.
-    pub(crate) ws_out: WsOutSlot,
+    pub(crate) ws_out:
+        Arc<Mutex<Option<tokio::sync::mpsc::UnboundedSender<(u16, u8, String)>>>>,
     /// Trạng thái vòng đời WS realtime nguyên tử (`running_gen` + `next_gen`).
     live_state: Arc<Mutex<LiveState>>,
     /// Chờ WS `file_done` (cmd 601) cho upload asyncfile: fileId → fileUrl.
@@ -100,7 +98,7 @@ pub struct AppCore {
     /// Cache dùng chung + singleflight lock cho `/api/social/friend/getfriends`:
     /// chia sẻ xuyên suốt giữa `threads()`, `friends_list()`, `friend_global_ids()` và `sync`
     /// để tránh gọi trùng lặp dẫn tới Zalo rate-limit (HTTP 429 / empty body).
-    pub(crate) friends_raw_cache: FriendsRawCache,
+    pub(crate) friends_raw_cache: Arc<Mutex<Option<(std::time::Instant, Vec<Value>)>>>,
     pub(crate) friends_fetch_lock: Arc<tokio::sync::Mutex<()>>,
     /// Cache dùng chung (TTL 45s) cho `/api/social/friend/onlines`.
     pub(crate) onlines_cache: Arc<Mutex<Option<(std::time::Instant, Value)>>>,

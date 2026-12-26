@@ -1241,7 +1241,7 @@ pub fn request_gif_hover_frames(
                     }
                     if out_frames.is_empty() {
                         let (num, den) = f.delay().numer_denom_ms();
-                        let d = num.checked_div(den).unwrap_or(num);
+                        let d = if den > 0 { num / den } else { num };
                         delay_ms = (d.max(40).saturating_mul(step as u32)).clamp(50, 220);
                     }
                     let mut rgba = f.into_buffer();

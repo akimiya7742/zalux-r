@@ -1467,7 +1467,9 @@ fn dispatch_chat(core: &AppCore, me_uid: &str, v: &Value) {
             // Tuyệt đối không đánh mất `uidFrom` khi push nhóm không kèm `dName`:
             // ưu tiên tên đã biết trong DB, fallback về chính `from` để `resolve_unknown_senders`
             // giải mã sang tên + avatar thật thay vì kẹt `? Thành viên`.
-            let sender = if mine || !raw_dname.is_empty() {
+            let sender = if mine {
+                raw_dname
+            } else if !raw_dname.is_empty() {
                 raw_dname
             } else if !from.is_empty() && from != "0" {
                 core.db

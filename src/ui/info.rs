@@ -1901,12 +1901,11 @@ impl Render for InfoPanelView {
         }
 
         // --- Hàng 4 nút nhanh tròn 38px chuẩn Zalo: Tắt thông báo, Ghim, Ẩn trò chuyện, Tạo nhóm / Quản lý nhóm ---
-        type ClickCb = Box<dyn Fn(&mut Window, &mut App) + 'static>;
         let quick_btn = |id: &'static str,
                          kind: IconKind,
                          label: &'static str,
                          active: bool,
-                         on_click: ClickCb|
+                         on_click: Box<dyn Fn(&mut Window, &mut App) + 'static>|
          -> AnyElement {
             div()
                 .id(id)
@@ -3514,11 +3513,10 @@ impl Render for InfoPanelView {
         {
             let _ = &my_uid;
             let mut danger = div().flex().flex_col().gap(px(6.0));
-            type ClickCb = Box<dyn Fn(&mut Window, &mut App) + 'static>;
             let danger_row = |id: &'static str,
                               kind: IconKind,
                               lbl: &'static str,
-                              on_click: ClickCb|
+                              on_click: Box<dyn Fn(&mut Window, &mut App) + 'static>|
              -> AnyElement {
                 div()
                     .id(id)
@@ -5082,13 +5080,12 @@ pub fn render_person_card(
 
     // Quản lý hội thoại — danh sách mục thao tác gọn mắt, không dàn nhiều nút đóng khung nặng nề
     if !is_self && !person.uid.is_empty() {
-        type ClickCb = Box<dyn Fn(&mut Window, &mut App)>;
         let menu_row = |id: &'static str,
                         kind: IconKind,
                         label: &'static str,
                         active: bool,
                         danger: bool,
-                        on_click: ClickCb|
+                        on_click: Box<dyn Fn(&mut Window, &mut App)>|
          -> AnyElement {
             let fg = if danger {
                 pal.danger
@@ -6786,11 +6783,10 @@ pub fn render_group_card(
         }
 
         // Nhóm thao tác nguy hiểm dạng dòng danh sách gọn gàng (không dàn nút đóng khung nặng)
-        type ClickCb = Box<dyn Fn(&mut Window, &mut App)>;
         let danger_row = |id: &'static str,
                           kind: IconKind,
                           label: &'static str,
-                          on_click: ClickCb|
+                          on_click: Box<dyn Fn(&mut Window, &mut App)>|
          -> AnyElement {
             let hover_bg = hexa(0xf05d67, if pal.is_dark { 0.14 } else { 0.09 });
             div()

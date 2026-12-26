@@ -205,10 +205,9 @@ impl AppCore {
         let data_dir = self.data_dir.clone();
         let tid = thread_id.to_string();
         tokio::task::spawn_blocking(move || -> Result<Value, String> {
-            type ThreadMediaRow = (String, String, String, i64, String, String);
             let rows = db.with_read(
-                |conn| -> Result<Vec<ThreadMediaRow>, String> {
-                    let mut out: Vec<ThreadMediaRow> = Vec::new();
+                |conn| -> Result<Vec<(String, String, String, i64, String, String)>, String> {
+                    let mut out: Vec<(String, String, String, i64, String, String)> = Vec::new();
                     let queries = [
                         // 1) Ảnh & Video riêng biệt — tin nhắn chữ không bao giờ đẩy video/ảnh cũ khỏi kho lưu trữ.
                         "SELECT COALESCE(msg_type,''), text, COALESCE(content,''), ts,
@@ -1035,7 +1034,6 @@ impl AppCore {
         self.migrate_legacy_downloads_with_map(None).0
     }
 
-    #[allow(clippy::type_complexity)]
     fn migrate_legacy_downloads_with_map(
         &self,
         precomputed_map: Option<&HashMap<String, (String, String)>>,
@@ -1190,13 +1188,13 @@ impl AppCore {
         }
 
         for (tid, mut items) in thread_samples {
-            items.sort_by_key(|a| std::cmp::Reverse(a.0));
+            items.sort_by(|a, b| b.0.cmp(&a.0));
             if let Some(row) = by_thread.get_mut(&tid) {
                 row.sample_files = items.into_iter().take(3).map(|(_, n)| n).collect();
             }
         }
         let mut threads: Vec<ThreadStorageRow> = by_thread.into_values().collect();
-        threads.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
+        threads.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
 
         AccountStorageSummary {
             account_uid: uid,
@@ -1393,12 +1391,12 @@ impl AppCore {
         }
 
         for (tid, mut items) in thread_samples {
-            items.sort_by_key(|a| std::cmp::Reverse(a.0));
+            items.sort_by(|a, b| b.0.cmp(&a.0));
             if let Some(row) = by_thread.get_mut(&tid) {
                 row.sample_files = items.into_iter().take(3).map(|(_, n)| n).collect();
             }
         }
-        legacy_samples_raw.sort_by_key(|a| std::cmp::Reverse(a.0));
+        legacy_samples_raw.sort_by(|a, b| b.0.cmp(&a.0));
         let legacy_samples: Vec<String> = legacy_samples_raw
             .into_iter()
             .take(3)
@@ -1406,7 +1404,7 @@ impl AppCore {
             .collect();
 
         let mut threads: Vec<ThreadStorageRow> = by_thread.into_values().collect();
-        threads.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
+        threads.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
 
         AccountStorageSummary {
             account_uid: uid,

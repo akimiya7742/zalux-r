@@ -466,7 +466,7 @@ impl AppCore {
                     (sort_ts, gid)
                 })
                 .collect();
-            g_list.sort_by_key(|a| std::cmp::Reverse(a.0));
+            g_list.sort_by(|a, b| b.0.cmp(&a.0));
             g_list.truncate(10);
             if !g_list.is_empty() {
                 let mut set = tokio::task::JoinSet::new();
@@ -912,7 +912,6 @@ impl AppCore {
     /// - Xin server đẩy lại reaction cũ (WS 610/611) và hàng đợi tin nhắn gần đây (WS 510/511,
     ///   debounce 20s — chạy ngầm không bật popup điện thoại).
     /// - Nếu là nhóm, gọi `GET /api/group/history` và cache vào SQLite.
-    ///
     /// Trả về `Ok(true)` nếu có thêm/cập nhật tin nhắn trong SQLite.
     pub async fn sync_history_remote(&self, thread_id: &str, limit: u32) -> Result<bool, String> {
         let is_group = self.is_group(thread_id);
@@ -1788,7 +1787,6 @@ impl AppCore {
     /// Truy vấn server trạng thái Đã nhận / Đã xem của từng người nhận trong hội thoại:
     /// - 1-1: `POST {chat}/api/message/getStatusMsg` (opcode 12016)
     /// - Nhóm: `POST {group}/api/group/getStatusMsg` (opcode 12017)
-    ///
     /// Gộp đơn điệu vào bảng `conv_msg_status` và làm giàu tên + avatar thật.
     pub async fn get_msg_status(
         &self,
@@ -2345,7 +2343,6 @@ impl AppCore {
     /// - Text / Sticker / Link đa đích: `POST /api/message/mforward` (12440) / `/api/group/mforward` (12442)
     /// - Ảnh / Video / Tệp / GIF / Voice (hoặc chuyển tiếp đơn): `POST /api/message/forward` (11199) /
     ///   `/api/group/forward` (11818) với `MSGTYPE_FORWARD_*` đúng chuẩn (`1=FILE, 2=PHOTO, 3=VOICE, 4=GIF, 5=VIDEO, 6=CARD, 8=TEXT, 9=STICKER, 10=LINK`).
-    ///
     /// Luôn kiểm tra `error_code != 0` thay vì trả thành công giả!
     pub async fn forward_message(
         &self,
@@ -2598,7 +2595,6 @@ impl AppCore {
     /// - nhóm: `POST {groupboard}/api/board/topic/createv2`;
     /// - 1-1 (đã verify live trên web): `GET {friendboard}/api/friendboard/create`
     ///   (gỡ ghim: `multi_unpin`) với cấu trúc tham số bảng tin tương ứng.
-    ///
     /// `topic_type`/`msg_type`/`src` truyền vào để probe không cần rebuild.
     #[allow(clippy::too_many_arguments)]
     pub async fn pin_message(
@@ -3937,11 +3933,10 @@ impl AppCore {
         Ok(r)
     }
 
-    #[allow(clippy::type_complexity)]
     fn alias_cache_slot() -> &'static std::sync::Mutex<((u64, String), std::collections::HashMap<String, String>)> {
-        type AliasCacheValue = ((u64, String), std::collections::HashMap<String, String>);
-        static ALIAS_CACHE: std::sync::OnceLock<std::sync::Mutex<AliasCacheValue>> =
-            std::sync::OnceLock::new();
+        static ALIAS_CACHE: std::sync::OnceLock<
+            std::sync::Mutex<((u64, String), std::collections::HashMap<String, String>)>,
+        > = std::sync::OnceLock::new();
         ALIAS_CACHE.get_or_init(|| {
             std::sync::Mutex::new(((0, String::new()), std::collections::HashMap::new()))
         })
@@ -8717,8 +8712,9 @@ fn reaction_code(emoji: &str) -> (&str, i64) {
         "👎" | "/-weak" => ("/-weak", 4),
         "😂" | ":')" => (":')", 7),
         "😮" | ":o" => (":o", 32),
+        "😢" | ":-(" | ":-(( " | ":-(((" => (":-(( ", 2),
         // Picker gửi mã không có dấu cách cuối; server canonical là `:-(( `.
-        ":-(" | ":-(( " | ":-(((" | "😢" | ":-((" => (":-(( ", 2),
+        other if other == concat!(":-", "(", "(") => (":-(( ", 2),
         "😡" | ":-h" => (":-h", 20),
         "😆" | ":>" => (":>", 0),
         "😘" | ":-*" => (":-*", 8),
@@ -8880,7 +8876,6 @@ fn thread_is_group(thread_id: &str, group_ids: &std::collections::HashSet<String
 ///     không cộng.
 /// - Kết quả được ghi ngược registry để số đếm sống qua restart và khớp giữa
 ///   các lần refresh.
-///
 /// Sắp xếp: lastTs giảm dần, rồi tên, rồi id — ổn định tuyệt đối.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn merge_thread_sources(
@@ -10050,7 +10045,6 @@ pub(crate) async fn enrich_missing_user_names(core: &AppCore, out: &mut [Value])
 /// 3. Không mốc, có mốc đọc cục bộ nhưng tin mới đã đến sau mốc: đếm từ cache
 ///    sau mốc cục bộ, MAX với bộ đếm registry (tăng theo tin realtime).
 /// 4. Không mốc, chưa từng đọc ở máy này: bộ đếm registry.
-///
 /// Gợi ý server `paramsExt.countUnread` > 0 nâng số đếm lên giá trị của nó
 /// (MAX, không cộng — tránh đếm kép giữa registry/server/cache).
 fn resolve_unread(

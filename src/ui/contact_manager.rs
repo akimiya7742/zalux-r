@@ -1479,11 +1479,10 @@ impl Render for ContactManagerModalView {
 
         if !busy {
             // Hàng tuỳ chọn an toàn
-            type OptToggle<T> = Box<dyn Fn(&mut T, &mut Context<T>)>;
             let opt_check = |id: &'static str,
                              checked: bool,
                              label: &'static str,
-                             on_toggle: OptToggle<Self>| {
+                             on_toggle: Box<dyn Fn(&mut Self, &mut Context<Self>)>| {
                 div()
                     .id(id)
                     .flex()

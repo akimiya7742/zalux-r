@@ -74,7 +74,7 @@ pub fn tail_log(data_dir: &Path, lines: usize) -> String {
         return "(chưa có call.log — hãy gọi 1 cuộc)".into();
     };
     let all: Vec<&str> = text.lines().collect();
-    let n = lines.clamp(5, 300);
+    let n = lines.max(5).min(300);
     let start = all.len().saturating_sub(n);
     all[start..].join("\n")
 }

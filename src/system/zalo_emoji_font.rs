@@ -641,10 +641,11 @@ fn build_sbix(num_glyphs: u16, glyph_pngs: &[Vec<u8>]) -> Vec<u8> {
 
 fn table_checksum(data: &[u8]) -> u32 {
     let mut sum = 0u32;
-    let (chunks, rem) = data.as_chunks::<4>();
-    for c in chunks {
-        sum = sum.wrapping_add(u32::from_be_bytes(*c));
+    let mut chunks = data.chunks_exact(4);
+    for c in &mut chunks {
+        sum = sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
     }
+    let rem = chunks.remainder();
     if !rem.is_empty() {
         let mut tail = [0u8; 4];
         tail[..rem.len()].copy_from_slice(rem);

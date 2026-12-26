@@ -916,7 +916,6 @@ pub fn render_rich_card(
     card.into_any_element()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_rich_block(
     store: &Entity<AppStore>,
     block: &RichBlock,
@@ -1679,7 +1678,7 @@ fn render_greeting_ecard(
             .ml(px(-14.0))
             .p(px(2.5))
             .rounded_full()
-            .bg(ring_grad)
+            .bg(ring_grad.clone())
             .child(
                 div()
                     .p(px(2.0))
@@ -1946,8 +1945,8 @@ impl LinkCache {
     }
 
     fn insert(&mut self, url: String, meta: Option<LinkMeta>) {
-        if let Some(slot) = self.map.get_mut(&url) {
-            *slot = meta;
+        if self.map.contains_key(&url) {
+            self.map.insert(url, meta);
             return;
         }
         while self.map.len() >= LINK_CACHE_MAX {

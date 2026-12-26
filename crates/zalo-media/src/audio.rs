@@ -2095,8 +2095,8 @@ impl GroupAudioEngine {
                             .pulse_target(&dev)
                             .and_then(|target| open_sink(&store, target));
                         sink_retry_ticks = if stdin_opt.is_none() { 50 } else { 0 };
-                    } else {
-                        sink_retry_ticks = sink_retry_ticks.saturating_sub(1);
+                    } else if sink_retry_ticks > 0 {
+                        sink_retry_ticks -= 1;
                     }
                     #[cfg(not(target_os = "linux"))]
                     if play_reload.swap(false, Ordering::Relaxed)
@@ -2106,8 +2106,8 @@ impl GroupAudioEngine {
                         let dev = output_dev.lock().unwrap().clone();
                         cpal_sink = CpalPlayback::open(&dev);
                         sink_retry_ticks = if cpal_sink.is_none() { 50 } else { 0 };
-                    } else {
-                        sink_retry_ticks = sink_retry_ticks.saturating_sub(1);
+                    } else if sink_retry_ticks > 0 {
+                        sink_retry_ticks -= 1;
                     }
 
                     #[cfg(target_os = "linux")]

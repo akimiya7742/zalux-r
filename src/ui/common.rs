@@ -456,7 +456,7 @@ pub fn split_mentions(
             (!name.is_empty() && !m.uid.trim().is_empty()).then_some((name, m.uid.trim()))
         })
         .collect();
-    sorted_members.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+    sorted_members.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
 
     let mut out = Vec::new();
     let mut plain_start = 0usize;

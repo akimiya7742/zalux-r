@@ -291,7 +291,7 @@ fn file_name_hint(kind_hint: &str, title: &str, url: &str) -> String {
 }
 
 fn norm_rot_deg(deg: i64) -> u32 {
-    deg.rem_euclid(360) as u32
+    (((deg % 360) + 360) % 360) as u32
 }
 
 fn rot_set(map: &mut HashMap<String, u32>, key: &str, deg: u32) {
@@ -751,13 +751,16 @@ pub async fn hydrate_threads_local_instant_async(store: Entity<AppStore>, cx: &m
     if skip {
         return;
     }
-    let (mut local, aliases_opt) = spawn_bg(async {
+    let (mut local, aliases_opt) = match spawn_bg(async {
         let local = api::threads_local_instant_async().await;
         let aliases = tokio::task::spawn_blocking(api::user_aliases).await.ok();
         (local, aliases)
     })
     .await
-    .unwrap_or_default();
+    {
+        Ok(pair) => pair,
+        Err(_) => (Vec::new(), None),
+    };
     if local.is_empty() {
         if let Some(aliases) = aliases_opt.filter(|m| !m.is_empty()) {
             store.update(cx, |s, cx| {
@@ -4779,7 +4782,7 @@ pub(crate) fn apply_range_selection(
 
 /// Tịnh tiến mọi chỉ số chọn thêm `delta` khi `load_older` chèn `delta` tin
 /// cũ lên đầu `s.messages` (#199) để chọn >100 tin xuyên trang không lệch.
-pub(crate) fn shift_selection_indices(indices: &mut [usize], delta: usize) {
+pub(crate) fn shift_selection_indices(indices: &mut Vec<usize>, delta: usize) {
     for i in indices.iter_mut() {
         *i += delta;
     }
@@ -6057,7 +6060,6 @@ pub fn forward_many_now(
     .detach();
 }
 
-#[allow(clippy::too_many_arguments)]
 pub fn poll_create_now(
     store: Entity<AppStore>,
     group_id: String,
@@ -6724,7 +6726,7 @@ pub fn run_chat_search(store: Entity<AppStore>, q: String, cx: &mut App) {
                     });
                 }
             }
-            hits.sort_by_key(|a| std::cmp::Reverse(a.ts));
+            hits.sort_by(|a, b| b.ts.cmp(&a.ts));
             hits
         })
         .await
@@ -7754,7 +7756,7 @@ pub async fn hydrate_saved_files_async(store: Entity<AppStore>, cx: &mut AsyncAp
     if loaded.is_empty() {
         return;
     }
-    store.update(cx, |s, cx| {
+    let _ = store.update(cx, |s, cx| {
         if !s.logged_in || s.session_gen != sess_gen {
             return;
         }
@@ -7763,8 +7765,8 @@ pub async fn hydrate_saved_files_async(store: Entity<AppStore>, cx: &mut AsyncAp
         }
         let mut changed = false;
         for (url, path) in loaded {
-            if let std::collections::hash_map::Entry::Vacant(entry) = s.saved_files.entry(url) {
-                entry.insert(path);
+            if !s.saved_files.contains_key(&url) {
+                s.saved_files.insert(url, path);
                 changed = true;
             }
         }
@@ -8579,7 +8581,7 @@ pub(crate) fn build_group_mentions_json(
             (!name.is_empty() && !uid.is_empty()).then_some((name, uid))
         })
         .collect();
-    sorted.sort_by_key(|a| std::cmp::Reverse(a.0.len()));
+    sorted.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
 
     let is_before_ok = |idx: usize| -> bool {
         if idx == 0 {

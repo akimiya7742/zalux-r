@@ -806,7 +806,7 @@ impl AppCore {
         );
         match tokio::time::timeout(Duration::from_secs(6), fut).await {
             Ok(Ok(_)) => Some(true),
-            Ok(Err(zalo_core::error::ZaloApiError::Coded { code: 600, .. })) => {
+            Ok(Err(zalo_core::error::ZaloApiError::Coded { code, .. })) if code == 600 => {
                 Some(false)
             }
             Ok(Err(zalo_core::error::ZaloApiError::Http(e)))

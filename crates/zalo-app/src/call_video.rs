@@ -440,7 +440,6 @@ pub(crate) fn parse_avfoundation_video_devices(stderr_text: &str) -> Vec<VideoDe
 /// - Linux: `/sys/class/video4linux/video*` (bỏ node metadata `index != 0`).
 /// - Windows: `ffmpeg -list_devices true -f dshow -i dummy`.
 /// - macOS: `ffmpeg -f avfoundation -list_devices true -i ""`.
-///
 /// Tự gắn cờ & đẩy camera hồng ngoại (IR) xuống cuối danh sách (camera màu luôn ưu tiên trước).
 pub fn list_video_devices() -> Vec<VideoDeviceInfo> {
     #[cfg(target_os = "windows")]
@@ -593,7 +592,9 @@ struct AuAssembler {
 impl AuAssembler {
     fn push_nal(&mut self, nal: &[u8]) -> Option<Vec<u8>> {
         let body = strip_prefix(nal);
-        let &hdr = body.first()?;
+        let Some(&hdr) = body.first() else {
+            return None;
+        };
         let ntype = hdr & 0x1f;
         let is_vcl = matches!(ntype, 1..=5);
         // Trong H.264 slice_header, bit cao nhất của byte đầu (`body[1] & 0x80`) == 1 tương ứng
@@ -822,16 +823,13 @@ fn run_1v1_capture_loop(
         capture.stop();
 }
 
-/// Kênh chia sẻ đẩy khung H.264 Annex-B `(au, is_key, capture_us)` vào `GroupMediaRunner`.
-pub type GroupVideoSink = Arc<Mutex<Option<SyncSender<(Vec<u8>, bool, Option<u64>)>>>>;
-
 /// Bật camera nhóm (preview cục bộ `grp-local` ngay từ giai đoạn `calling`) và tự động đẩy Annex-B
 /// vào kênh của `GroupMediaRunner` ngay khi `sink` được gắn mà không cần đóng/mở lại V4L2.
 /// Dừng ngay lập tức khi `stop` (kết thúc cuộc gọi) HOẶC `cam_stop` (tắt camera / đổi thiết bị) bật `true`.
 pub fn start_capture_to_with_preview(
     core: Arc<AppCore>,
     call_id: String,
-    sink: GroupVideoSink,
+    sink: Arc<Mutex<Option<SyncSender<(Vec<u8>, bool, Option<u64>)>>>>,
     stop: Arc<AtomicBool>,
     cam_stop: Arc<AtomicBool>,
     fps: u32,
@@ -989,7 +987,7 @@ pub fn start_screen_capture_to_with_preview(
     core: Arc<AppCore>,
     call_id: String,
     capture: VideoCapture,
-    sink: GroupVideoSink,
+    sink: Arc<Mutex<Option<SyncSender<(Vec<u8>, bool, Option<u64>)>>>>,
     stop: Arc<AtomicBool>,
     screen_stop: Arc<AtomicBool>,
     fps: u32,
@@ -1805,9 +1803,9 @@ impl H264Assembler {
                     .iter()
                     .filter_map(|(&old_ts, old)| {
                         let old_max = *old.packets.keys().next_back()?;
-                        if (emitted_key && old_max < min_i)
-                            || min_i > old_max.saturating_add(2)
-                        {
+                        if emitted_key && old_max < min_i {
+                            Some(old_ts)
+                        } else if min_i > old_max.saturating_add(2) {
                             Some(old_ts)
                         } else {
                             None

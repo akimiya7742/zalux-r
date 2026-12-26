@@ -237,16 +237,16 @@ fn get_ffi() -> Option<&'static FfmpegFfi> {
             }
 
             let av_get_pix_fmt: FnAvGetPixFmt = load_sym(avc, b"av_get_pix_fmt\0")?;
-            let pix_fmt_rgba = av_get_pix_fmt(c"rgba".as_ptr());
+            let pix_fmt_rgba = av_get_pix_fmt(b"rgba\0".as_ptr() as *const c_char);
             if pix_fmt_rgba < 0 {
                 return None;
             }
-            let pix_fmt_yuv420p = av_get_pix_fmt(c"yuv420p".as_ptr());
-            let pix_fmt_yuvj420p = av_get_pix_fmt(c"yuvj420p".as_ptr());
-            let pix_fmt_yuv422p = av_get_pix_fmt(c"yuv422p".as_ptr());
-            let pix_fmt_yuvj422p = av_get_pix_fmt(c"yuvj422p".as_ptr());
-            let pix_fmt_yuv444p = av_get_pix_fmt(c"yuv444p".as_ptr());
-            let pix_fmt_yuvj444p = av_get_pix_fmt(c"yuvj444p".as_ptr());
+            let pix_fmt_yuv420p = av_get_pix_fmt(b"yuv420p\0".as_ptr() as *const c_char);
+            let pix_fmt_yuvj420p = av_get_pix_fmt(b"yuvj420p\0".as_ptr() as *const c_char);
+            let pix_fmt_yuv422p = av_get_pix_fmt(b"yuv422p\0".as_ptr() as *const c_char);
+            let pix_fmt_yuvj422p = av_get_pix_fmt(b"yuvj422p\0".as_ptr() as *const c_char);
+            let pix_fmt_yuv444p = av_get_pix_fmt(b"yuv444p\0".as_ptr() as *const c_char);
+            let pix_fmt_yuvj444p = av_get_pix_fmt(b"yuvj444p\0".as_ptr() as *const c_char);
 
             let swscale = if !sws_handle.is_null() {
                 match (
@@ -467,8 +467,18 @@ impl LiveVideoDecoder {
             }
 
             let mut opts: *mut c_void = ptr::null_mut();
-            (ffi.av_dict_set)(&mut opts, c"flags".as_ptr(), c"+low_delay".as_ptr(), 0);
-            (ffi.av_dict_set)(&mut opts, c"threads".as_ptr(), c"1".as_ptr(), 0);
+            (ffi.av_dict_set)(
+                &mut opts,
+                b"flags\0".as_ptr() as *const c_char,
+                b"+low_delay\0".as_ptr() as *const c_char,
+                0,
+            );
+            (ffi.av_dict_set)(
+                &mut opts,
+                b"threads\0".as_ptr() as *const c_char,
+                b"1\0".as_ptr() as *const c_char,
+                0,
+            );
             let open_rc = (ffi.avcodec_open2)(ctx, av_codec, &mut opts);
             (ffi.av_dict_free)(&mut opts);
             if open_rc < 0 {

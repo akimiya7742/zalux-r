@@ -284,9 +284,9 @@ pub fn bake_badge(rgba: &mut [u8], size: usize, label: &str) {
 
     for ch in &chars {
         if let Some(rows) = glyph(*ch) {
-            for (ry, &row_bits) in rows.iter().enumerate() {
+            for ry in 0..5usize {
                 for rx in 0..3usize {
-                    if (row_bits >> (2 - rx)) & 1 == 0 {
+                    if (rows[ry] >> (2 - rx)) & 1 == 0 {
                         continue;
                     }
                     let sx = scale as usize;

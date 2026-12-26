@@ -1669,12 +1669,9 @@ pub fn preferred_audio_devices(data_dir: &std::path::Path) -> (String, String) {
     (mic, spk)
 }
 
-/// Danh sách `(inputs, outputs)` dạng `(id, label)` của thiết bị âm thanh hệ thống.
-pub type AudioDeviceLists = (Vec<(String, String)>, Vec<(String, String)>);
-
 /// Liệt kê micro & loa thật (lọc thiết bị ảo `.monitor` / `echo-cancel` qua `pactl`,
 /// fallback `zalo_media::audio::list_devices()`). Trả `(inputs, outputs)` dạng `(id, label)`.
-pub fn list_audio_devices() -> AudioDeviceLists {
+pub fn list_audio_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
     #[cfg(target_os = "linux")]
     fn parse_pactl(kind: &str) -> Vec<(String, String)> {
         let Ok(out) = std::process::Command::new("pactl")
@@ -1936,7 +1933,6 @@ fn find_str_deep_val(root: &Value, keys: &[&str]) -> String {
 // Luồng gọi đi
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
 async fn run(
     core: Arc<AppCore>,
     snap: SessionSnapshot,
@@ -2026,12 +2022,7 @@ async fn run(
     // Pre-offer handshake chạy trên spawn_blocking để không chặn nút Cúp máy.
     let addrs_bg = addrs.clone();
     let sess_bg = session.clone();
-    type PrepRelayResult = (
-        RelayClient,
-        Result<zalo_core::call::zrtc::RelayHandshake, String>,
-        Option<std::net::SocketAddr>,
-    );
-    let prep_task = tokio::task::spawn_blocking(move || -> Result<PrepRelayResult, String> {
+    let prep_task = tokio::task::spawn_blocking(move || -> Result<(RelayClient, Result<zalo_core::call::zrtc::RelayHandshake, String>, Option<std::net::SocketAddr>), String> {
         let mut relay = RelayClient::bind().map_err(|e| e.to_string())?;
         let primary_mode = if video { 2 } else { 1 };
         let init = InitParams {

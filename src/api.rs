@@ -637,8 +637,8 @@ impl StickerSpriteCache {
     }
 
     fn insert(&mut self, id: i64, val: Option<StickerSpriteMeta>) {
-        if let Some(slot) = self.map.get_mut(&id) {
-            *slot = val;
+        if self.map.contains_key(&id) {
+            self.map.insert(id, val);
             return;
         }
         while self.map.len() >= STICKER_SPRITE_CACHE_MAX {
@@ -1060,10 +1060,10 @@ pub async fn threads() -> Result<Vec<Thread>, String> {
         .map_err(|e| e.to_string())?
 }
 
-type AuxThreadCache = (String, Vec<String>, Vec<String>, Vec<String>);
-
-fn aux_thread_cache() -> &'static Mutex<AuxThreadCache> {
-    static AUX_THREAD_CACHE: OnceLock<Mutex<AuxThreadCache>> = OnceLock::new();
+fn aux_thread_cache() -> &'static Mutex<(String, Vec<String>, Vec<String>, Vec<String>)> {
+    static AUX_THREAD_CACHE: OnceLock<
+        Mutex<(String, Vec<String>, Vec<String>, Vec<String>)>,
+    > = OnceLock::new();
     AUX_THREAD_CACHE.get_or_init(|| Mutex::new((String::new(), Vec::new(), Vec::new(), Vec::new())))
 }
 
@@ -2381,7 +2381,7 @@ pub fn message_from_row(v: &Value) -> Message {
             });
         }
     }
-    reactions.sort_by_key(|a| std::cmp::Reverse(a.count));
+    reactions.sort_by(|a, b| b.count.cmp(&a.count));
 
     let mentions = if kind == "chat.undo" {
         Vec::new()
@@ -2470,10 +2470,8 @@ fn thread_msg_cache() -> &'static Mutex<HashMap<String, Vec<Message>>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-type OlderPageCacheMap = HashMap<(String, i64), Vec<Message>>;
-
-fn older_page_cache() -> &'static Mutex<OlderPageCacheMap> {
-    static CACHE: OnceLock<Mutex<OlderPageCacheMap>> = OnceLock::new();
+fn older_page_cache() -> &'static Mutex<HashMap<(String, i64), Vec<Message>>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, i64), Vec<Message>>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -2564,7 +2562,9 @@ pub fn seed_user_mini(uid: &str, global: &str, name: &str, avatar: &str) {
                 continue;
             }
             let entry = map.entry(key.to_string()).or_default();
-            if !nm.is_empty() && entry.name != nm {
+            if !nm.is_empty() && entry.name.is_empty() {
+                entry.name = nm.clone();
+            } else if !nm.is_empty() && entry.name != nm {
                 entry.name = nm.clone();
             }
             if !av.is_empty() {
@@ -3543,14 +3543,13 @@ pub fn format_last_online(last_raw: i64) -> Option<String> {
     }
 }
 
-type LastOnlineCacheMap = HashMap<String, (Option<String>, i64)>;
-
-static LAST_ONLINE_CACHE: OnceLock<Mutex<LastOnlineCacheMap>> = OnceLock::new();
+static LAST_ONLINE_CACHE: OnceLock<Mutex<HashMap<String, (Option<String>, i64)>>> =
+    OnceLock::new();
 
 const PRESENCE_CACHE_TTL_MS: i64 = 90_000;
 const LAST_ONLINE_CACHE_CAP: usize = 2048;
 
-fn last_online_cache() -> &'static Mutex<LastOnlineCacheMap> {
+fn last_online_cache() -> &'static Mutex<HashMap<String, (Option<String>, i64)>> {
     LAST_ONLINE_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -4075,7 +4074,9 @@ pub fn polls_for_thread(tid: &str) -> Vec<PollHistoryEntry> {
                     cur.poll.closed = cur.poll.closed || p.closed;
                     // Giữ `ts` mới nhất khi chưa có question, hoặc ưu tiên `ts` tin có question
                     // để "Tìm lại vị trí" nhảy trúng thẻ bình chọn gốc trong chat.
-                    if cur.ts == 0 || (!p.question.trim().is_empty() && ts < cur.ts) {
+                    if !p.question.trim().is_empty() && (cur.ts == 0 || ts < cur.ts) {
+                        cur.ts = ts;
+                    } else if cur.ts == 0 {
                         cur.ts = ts;
                     }
                 })
@@ -5085,9 +5086,7 @@ pub async fn call_set_audio_device(
     zalo_app::call::set_audio_device(&shared().core, input, output).await
 }
 
-pub type AudioDeviceList = (Vec<(String, String)>, Vec<(String, String)>);
-
-pub fn list_audio_devices() -> AudioDeviceList {
+pub fn list_audio_devices() -> (Vec<(String, String)>, Vec<(String, String)>) {
     zalo_app::call::list_audio_devices()
 }
 
@@ -7089,8 +7088,8 @@ impl EmojiCellCache {
     }
 
     fn insert(&mut self, key: (u32, u32), bytes: Vec<u8>) {
-        if let Some(slot) = self.map.get_mut(&key) {
-            *slot = bytes;
+        if self.map.contains_key(&key) {
+            self.map.insert(key, bytes);
             return;
         }
         while self.map.len() >= EMOJI_CELLS_MAX {
@@ -7432,10 +7431,11 @@ fn write_ecell_atomic(path: &std::path::Path, bytes: &[u8]) {
         std::process::id(),
         seq
     ));
-    if std::fs::write(&tmp, bytes).is_ok()
-        && std::fs::rename(&tmp, path).is_err() {
+    if std::fs::write(&tmp, bytes).is_ok() {
+        if std::fs::rename(&tmp, path).is_err() {
             let _ = std::fs::remove_file(&tmp);
         }
+    }
 }
 
 /// Kích hoạt cơ chế phục vụ tài nguyên ảnh nội bộ (`/zasset/...`)
@@ -7580,10 +7580,8 @@ pub async fn photo_thumb_bytes(url: &str, _width: u32) -> Option<Vec<u8>> {
     core().photo_raw(url).await.ok()
 }
 
-type Send2MeIdEntry = Option<(u64, Option<String>)>;
-
-fn send2me_id_cache() -> &'static Mutex<Send2MeIdEntry> {
-    static CACHE: OnceLock<Mutex<Send2MeIdEntry>> = OnceLock::new();
+fn send2me_id_cache() -> &'static Mutex<Option<(u64, Option<String>)>> {
+    static CACHE: OnceLock<Mutex<Option<(u64, Option<String>)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(None))
 }
 
@@ -8024,9 +8022,7 @@ pub fn emoji_loaded() -> bool {
 /// Dữ liệu nguồn đồng bộ cho trình sinh font màu `sbix` `"Zalo Emoji"`:
 /// trả `(đường_dẫn_sprite, cols, rows, vec<(codepoint_u32, col, row)>)` đã ưu tiên sẵn
 /// toàn bộ `ZALO_NATIVE_SPRITES` (`:D`→😄, `:)`→🙂, `:))`→😂, `/-heart`→❤…).
-pub type EmojiFontSource = (std::path::PathBuf, u32, u32, Vec<(u32, u32, u32)>);
-
-pub fn zalo_emoji_font_source() -> Option<EmojiFontSource> {
+pub fn zalo_emoji_font_source() -> Option<(std::path::PathBuf, u32, u32, Vec<(u32, u32, u32)>)> {
     let (sprite_path, cols, rows, owned_map) =
         if let (Some(meta), Some(map)) = (EMOJI_SPRITE_META.get(), EMOJI_MAP.get()) {
             (meta.path.clone(), meta.cols, meta.rows, map.clone())
@@ -8115,7 +8111,8 @@ pub fn zalo_emoji_font_source() -> Option<EmojiFontSource> {
 /// Dữ liệu nguồn bổ sung (Google Noto Color Emoji Unicode 9.0–15.1) cho font màu `sbix`
 /// `"Zalo Emoji"`: chỉ lấy các emoji 1-codepoint chưa có trong nguồn Zalo chính để mọi
 /// ô text thuần GPUI (composer, tìm kiếm, chọn copy) hiển thị đầy đủ màu sắc nét.
-pub fn zalo_emoji_extra_font_source() -> Option<EmojiFontSource> {
+pub fn zalo_emoji_extra_font_source(
+) -> Option<(std::path::PathBuf, u32, u32, Vec<(u32, u32, u32)>)> {
     let pack = noto_extra_pack()?;
     let mut by_cp: HashMap<u32, (u32, u32)> = HashMap::with_capacity(pack.items.len());
     for item in &pack.items {
@@ -8248,8 +8245,7 @@ pub fn emoji_picker_rows(entries: &[EmojiEntry]) -> Vec<(usize, String, String)>
 
     let mut flushed: std::collections::HashSet<&str> = std::collections::HashSet::new();
     // Nhóm tuần tự theo đúng thứ tự xuất hiện các nhóm trong `base`.
-    type EmojiGroupBucket = (&'static str, Vec<(usize, String, String)>);
-    let mut grouped: Vec<EmojiGroupBucket> = Vec::new();
+    let mut grouped: Vec<(&'static str, Vec<(usize, String, String)>)> = Vec::new();
     for row in base {
         let grp = emoji_group_label(row.0);
         if let Some((last_grp, bucket)) = grouped.last_mut() {

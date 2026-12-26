@@ -535,7 +535,7 @@ fn find_group_mention_byte_ranges(
         .map(|m| m.name.trim())
         .filter(|n| !n.is_empty())
         .collect();
-    names.sort_by_key(|a| std::cmp::Reverse(a.len()));
+    names.sort_by(|a, b| b.len().cmp(&a.len()));
 
     let is_before_ok = |idx: usize| -> bool {
         if idx == 0 {
@@ -701,12 +701,10 @@ fn sync_editor_decorations(
     let mut decs = build_rich_decorations(&fmt, pal);
     if is_group && draft.contains('@') {
         for (start, end) in find_group_mention_byte_ranges(&draft, &members) {
-            let hs = HighlightStyle {
-                color: Some(pal.accent_fg),
-                background_color: Some(pal.accent_soft),
-                font_weight: Some(FontWeight::SEMIBOLD),
-                ..Default::default()
-            };
+            let mut hs = HighlightStyle::default();
+            hs.color = Some(pal.accent_fg);
+            hs.background_color = Some(pal.accent_soft);
+            hs.font_weight = Some(FontWeight::SEMIBOLD);
             decs.push(TextDecoration::new(start..end, hs));
         }
     }
@@ -2503,12 +2501,11 @@ impl ComposerView {
         let sel = self.draft_input.read(cx).selected_range();
         let (active_st, active_list) = fmt.active_style_for_range(draft, sel);
 
-        type ClickCb = Box<dyn Fn(&mut Window, &mut App)>;
         let fmt_btn = |id: &'static str,
                        tooltip: &'static str,
                        active: bool,
                        child_el: AnyElement,
-                       on_click: ClickCb|
+                       on_click: Box<dyn Fn(&mut Window, &mut App)>|
          -> AnyElement {
             let bg = if active {
                 pal.accent_soft
@@ -2921,12 +2918,11 @@ impl ComposerView {
         pal: Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        type ClickCb = Box<dyn Fn(&mut Window, &mut App)>;
         let tool_btn = |id: &'static str,
                         tooltip: &'static str,
                         kind: IconKind,
                         active: bool,
-                        on_click: ClickCb|
+                        on_click: Box<dyn Fn(&mut Window, &mut App)>|
          -> AnyElement {
             let bg = if active {
                 pal.accent_soft

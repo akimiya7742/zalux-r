@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn e2ee_lien_tiep_gom_thanh_mot_hang_pill() {
         let t0 = 1_700_000_100_000;
-        let e2ee = |ts: i64, mine: bool| {
+        let mut e2ee = |ts: i64, mine: bool| {
             let mut m = msg(ts, mine, "A", "");
             m.raw = r#"{"e2eeStatus":1}"#.into();
             m
